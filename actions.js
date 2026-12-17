@@ -1,0 +1,33 @@
+'use strict';
+// Explicit action list. Neither imported data nor HTML attributes are executed as code.
+const actions={
+  go,backup,restore,print:()=>window.print(),openTable,manage,editTable,importPanel,run,exportPanel,
+  excelOut,batch,task,manual,removeTask,segments,mutex,room,extend,toggle,withdraw,clearFree,
+  undo,inspectRule,unlockAt,saveRules,csv,
+  switchView(index){view=index;who='';go(1)},
+  switchRule(value){kind=value;item='';render()},
+  close(){modal.close()},
+};
+function actionFor(text){
+  const action=text==='modal.close()'?'close()':text;
+  const m=/^([A-Za-z]+)\((.*)\)$/.exec(action);
+  if(!m||!Object.hasOwn(actions,m[1]))throw Error('未知操作');
+  const args=JSON.parse('['+m[2].replaceAll("'",'"')+']');
+  return ()=>actions[m[1]](...args);
+}
+document.addEventListener('click',e=>{
+  const element=e.target.closest('button[data-action],button[data-slot]');
+  if(!element||element.disabled)return;
+  if(element.dataset.slot)return mark(element,...element.dataset.slot.split(',').map(Number));
+  actionFor(element.dataset.action)();
+});
+document.addEventListener('change',e=>{
+  const el=e.target;
+  if(el.dataset.tableIndex!==undefined)choose(Number(el.dataset.tableIndex),el.checked);
+  if(el.dataset.change==='table')openTable(el.selectedIndex,page);
+  if(el.dataset.change==='who'){who=el.value;go(1)}
+  if(el.dataset.change==='item'){item=el.value;render()}
+});
+document.addEventListener('input',e=>{
+  if(e.target.dataset.filter==='tables')filterRows(e.target.value);
+});

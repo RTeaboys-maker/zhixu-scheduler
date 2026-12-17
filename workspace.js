@@ -1,12 +1,12 @@
 
-const Books=bookTools(E,XLSX,ExcelJS);
+const Books=bookTools(E,XLSX,xlsxOutput(fflate,XLSX));
 let gridData,paint,chosen,focusSide='right';
 function grid(){
  const a=gridData=Books.index(p);
  const group=q=>[E.split(q.c),[q.t],[q.r],E.split(q.students)][view];
  const list=view===4?[]:view===0?a.classes:unique(p.tasks.flatMap(group));
  if(!list.includes(who))who=list[0]||'';
- const tabs=[4,0,1,2,3].map(i=>btn(['班级','教师','场地','学生','总表'][i],`view=${i};who='';go(1)`,view===i?'selected':'')).join('');
+ const tabs=(readonly?[4,0,1,2]:[4,0,1,2,3]).map(i=>btn(['班级','教师','场地','学生','总表'][i],`switchView(${i})`,view===i?'selected':'')).join('');
  chosen=picked<0?null:a.tasks.get(p.plan[picked].id);
  const preview=chosen?E.swapper(p,db.rooms,picked):null;
  const classes=chosen?E.split(chosen.c):[];
@@ -22,7 +22,7 @@ function grid(){
   const status=!why?['blue',x?'可以直接调换':'可移入空位']:[/冲突|互斥|超限/.test(why)?'green':'',why];
   cache.set(key,status);return status;
  };
- let html=`<div class="row"><div class="tabs">${tabs}</div>${view===4?'':`<select onchange="who=this.value;go(1)">${options(list,who)}</select>`}<span class="grow"></span>${chosen?btn('取消选中','go(1)')+btn(p.plan[picked].lock?'解锁':'锁定','toggle()')+btn('撤回','withdraw()'):btn('手工预排','go(2)')+btn('清空未锁定','clearFree()')+btn('还原上一步','undo()')}</div>`;
+ let html=`<div class="row"><div class="tabs">${tabs}</div>${view===4?'':`<select data-change="who">${options(list,who)}</select>`}<span class="grow"></span>${readonly?'':chosen?btn('取消选中','go(1)')+btn(p.plan[picked].lock?'解锁':'锁定','toggle()')+btn('撤回','withdraw()'):btn('手工预排','go(2)')+btn('清空未锁定','clearFree()')+btn('还原上一步','undo()')}</div>`;
  html+=`<div class="legend row"><span class="red">选中</span><span class="blue">可直接调换</span><span class="green">有冲突</span><span class="yellow">该教师其他课</span><span>不可排课</span><small>悬停看教师课表，单击固定，点蓝格调课。按 Esc 取消，F 切换浮窗位置。</small></div>`;
  if(view!==4&&!who||!a.classes.length)return html+'<div class="card">暂无数据，请先在任教计划中设置。</div>';
  const button=(x,d,k,c='')=>{
@@ -89,6 +89,7 @@ function attachBoard(){
  el.onclick=e=>{
   const node=e.target.closest('.period');if(!node)return;
   const {i,d,k,color}=node.dataset;
+  if(readonly)return;
   if(chosen&&color!=='blue'&&color!=='red'){toast(node.title||'该位置不可排课');return}
   cell(+i,+d,+k);
  };
@@ -114,18 +115,18 @@ function rulesView(){
  const fixed=kind==='fixed';
  const old=(p.rules||[]).find(r=>r.by===kind&&r.target===item);
  draft=new Set(old?.slots);
- const controls=[['t','教师禁排'],['s','学科禁排'],['id','课程禁排'],['fixed','固定课程']].map(([v,n])=>btn(n,`kind='${v}';item='';render()`,kind===v?'selected':'')).join('');
+ const controls=[['t','教师禁排'],['s','学科禁排'],['id','课程禁排'],['fixed','固定课程']].map(([v,n])=>btn(n,`switchRule('${v}')`,kind===v?'selected':'')).join('');
  const active=p.plan.filter(x=>x.lock);
  const hasTask=(d,k)=>p.plan.some(x=>x.id===item&&x.d===d&&x.k===k);
  const matrix=axis.map(a=>'<tr><th>'+a.label+'</th>'+slots.map((day,d)=>{
   const x=day.find(z=>z.label===a.label);
   if(!x)return '<td>—</td>';
   const set=fixed?active.some(y=>y.id===item&&y.d===d&&y.k===x.k):draft.has(d+'@'+x.time);
-  return `<td><button class="mark ${set?'marked':''}" title="${x.time}" onclick="mark(this,${d},${x.k})">${set?fixed?'固定':'禁排':fixed&&hasTask(d,x.k)?'已排':'＋'}</button></td>`;
+  return `<td><button class="mark ${set?'marked':''}" title="${x.time}" data-slot="${d},${x.k}">${set?fixed?'固定':'禁排':fixed&&hasTask(d,x.k)?'已排':'＋'}</button></td>`;
  }).join('')+'</tr>').join('');
  const summary=(p.rules||[]).map((r,i)=>row(({t:'教师禁排',s:'学科禁排',id:'课程禁排'})[r.by],esc(r.by==='id'?labelFor(r.target):r.target),r.slots.length+' 个时段',btn('查看',`inspectRule(${i})`,'link')));
  for(const x of active)summary.push(row('固定课程',esc(labelFor(x.id)),'第 '+(x.d+1)+' 天 '+p.days[x.d][x.k],btn('解锁',`unlockAt(${p.plan.indexOf(x)})`,'link')));
- return `<div class="tabs row">${controls}</div><br><div class="row"><select onchange="item=this.value;render()">${items.map(v=>`<option value="${esc(v)}" ${v===item?'selected':''}>${esc(label(v))}</option>`).join('')}</select>${fixed?'':btn('保存禁排','saveRules()','primary')}</div><p>${fixed?'点击格子立即固定或解锁。若已排满，先选中一节原课撤回再固定。':'点击切换禁排时段，保存后生效。修改选项前请先保存。'}</p><section><table class="rules"><thead><tr><th>节次</th>${slots.map((_,i)=>`<th>第 ${i+1} 天</th>`).join('')}</tr></thead><tbody>${matrix}</tbody></table></section><h2>规则汇总</h2>`+table('类型 对象 范围 操作',summary);
+ return `<div class="tabs row">${controls}</div><br><div class="row"><select data-change="item">${items.map(v=>`<option value="${esc(v)}" ${v===item?'selected':''}>${esc(label(v))}</option>`).join('')}</select>${fixed?'':btn('保存禁排','saveRules()','primary')}</div><p>${fixed?'点击格子立即固定或解锁。若已排满，先选中一节原课撤回再固定。':'点击切换禁排时段，保存后生效。修改选项前请先保存。'}</p><section><table class="rules"><thead><tr><th>节次</th>${slots.map((_,i)=>`<th>第 ${i+1} 天</th>`).join('')}</tr></thead><tbody>${matrix}</tbody></table></section><h2>规则汇总</h2>`+table('类型 对象 范围 操作',summary);
 }
 function labelFor(id){const q=p.tasks.find(a=>a.id===id);return q?[q.c,q.s,q.t,q.period].join(' '):'已移除'}
 function inspectRule(i){const r=p.rules[i];kind=r.by;item=r.target;render()}
@@ -192,6 +193,7 @@ function importPanel(total){
     const supplement=$('supp').files[0],times=val('clock').split(/\s+/);
     if(times.length!==Books.preset.length||times.some((t,i)=>!E.valid(t)||i&&(t<times[i-1]||E.overlap(times[i-1],t))))throw Error('请按时间顺序填写 13 个有效时段');
     if(supplement){
+     if(supplement.size>20*1024*1024)throw Error('班级课表文件不能超过 20 MB');
      const added=Books.supplement(a,await supplement.arrayBuffer());
      extra='班级表补充 '+added.length+' 节\n'+added.map(x=>`${x.c}班 · 第${x.d+1}天 第${x.k+1}时段 ${x.s} ${x.t}`).join('\n');
     }

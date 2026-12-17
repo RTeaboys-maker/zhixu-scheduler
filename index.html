@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>知序 · 排课服务</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/login.js" defer></script>
+</head>
+<body>
+<div id="auth">
+ <div class="signin">
+  <div class="brand">知序　/　教务排课</div>
+  <h1 id="loginTitle">连接本机数据库</h1>
+  <p id="help">正在检查服务状态…</p>
+  <form id="loginForm" hidden>
+   <label>账号<input id="account" autocomplete="username" required minlength="2" maxlength="40"></label>
+   <label>密码<input id="password" type="password" autocomplete="current-password" required maxlength="128"></label>
+   <label id="repeat" hidden>确认密码<input id="repeatInput" type="password" autocomplete="new-password" maxlength="128"></label>
+   <button class="primary" id="signin">登录</button>
+  </form>
+  <p role="alert" class="warning" id="loginError"></p>
+ </div>
+</div>
+<aside hidden id="side"></aside><main hidden id="main"></main>
+<dialog id="modal"></dialog><div id="notice" role="status"></div>
+</body></html>

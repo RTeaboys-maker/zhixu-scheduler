@@ -1,0 +1,79 @@
+'use strict';
+// The same checks run before displaying a backup and at the database boundary.
+function validateWorkspace(db, E) {
+  function ensure(ok, message='课表字段无效，请检查数据格式') {
+    if (!ok) throw new Error(message);
+  }
+  const list=(a,max)=>Array.isArray(a)&&a.length<=max;
+  const obj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+  const str=(s,max=300)=>typeof s==='string'&&s.length<=max;
+  const number=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
+  const id=s=>str(s,200)&&/^[\w-]+$/.test(s);
+  const strings=(a,n)=>list(a,n)&&a.every(s=>str(s));
+  const unique=(a,k)=>new Set(a.map(v=>v[k])).size===a.length;
+  const flags=(a,keys)=>keys.every(k=>a[k]===undefined||typeof a[k]==='boolean');
+  const optional=(a,keys)=>keys.every(k=>a[k]===undefined||str(a[k],10000));
+  function fields(o,keys){
+    ensure(obj(o)&&Object.keys(o).every(k=>keys.split(' ').includes(k)));
+  }
+  fields(db,'current tables rooms');
+  ensure(list(db.tables,300)&&db.tables.length&&list(db.rooms,2000)&&id(db.current));
+  ensure(unique(db.tables,'id')&&unique(db.rooms,'name'));
+  for(const room of db.rooms){
+    fields(room,'name cap limit subjects ban on');
+    ensure(str(room.name)&&room.name&&number(room.cap,1,100000)&&number(room.limit,1,10000)&&
+      optional(room,['subjects','ban'])&&typeof room.on==='boolean','场地设置无效');
+  }
+  function table(p,backup=false){
+    fields(p,'name id grade type days tasks plan use enabled mutex rules segments labels subjects teachers classes backup');
+    ensure(id(p.id)&&str(p.name)&&p.name&&str(p.grade)&&['行政班','走班'].includes(p.type)&&
+      typeof p.use==='boolean'&&flags(p,['enabled']));
+    ensure(list(p.days,366)&&p.days.length>0&&list(p.tasks,10000)&&list(p.plan,50000)&&list(p.mutex,1000),'课表规模或作息无效');
+    for(const day of p.days){
+      ensure(list(day,48)&&day.length&&day.every((s,i)=>str(s)&&E.valid(s)&&
+        (!i||day[i-1]<=s&&!E.overlap(day[i-1],s))),'作息时间无效或重叠');
+    }
+    if(p.segments!==undefined)ensure(obj(p.segments)&&Object.entries(p.segments).every(([t,v])=>E.valid(t)&&['早读','上午','下午','晚上'].includes(v)));
+    if(p.teachers!==undefined)ensure(obj(p.teachers)&&Object.entries(p.teachers).every(([k,v])=>str(k)&&str(v)&&!['__proto__','constructor','prototype'].includes(k)));
+    for(const k of ['classes','subjects','labels'])if(p[k]!==undefined)ensure(strings(p[k],5000));
+    for(const pair of p.mutex)ensure(strings(pair,2)&&pair.length===2);
+    const tasks=new Map();
+    for(const q of p.tasks){
+      fields(q,'id c s t b n r size students ban activity source windows period');
+      ensure(id(q.id)&&!tasks.has(q.id)&&str(q.c)&&E.split(q.c).length&&str(q.s)&&q.s&&str(q.t)&&
+        (q.t||q.activity===true)&&flags(q,['activity'])&&number(q.b,1,3)&&number(q.n,1,50000)&&q.n%q.b===0&&
+        (q.size===undefined||number(q.size,0,100000))&&optional(q,['r','students','ban','source'])&&
+        [undefined,'','早自习','正课','晚自习'].includes(q.period),'任教任务或课时无效');
+      if(q.windows!==undefined){
+        ensure(list(q.windows,18000));
+        for(const w of q.windows){
+          fields(w,'d times');
+          ensure(number(w.d,0,p.days.length-1)&&strings(w.times,3)&&w.times.length===q.b&&
+            w.times.every(t=>E.valid(t)&&p.days[w.d].includes(t)));
+        }
+      }
+      tasks.set(q.id,q);
+    }
+    if(p.rules!==undefined){
+      ensure(list(p.rules,10000));
+      for(const r of p.rules){
+        fields(r,'by target slots');
+        ensure(['s','t','id'].includes(r.by)&&str(r.target)&&strings(r.slots,18000)&&r.slots.every(s=>{
+          const [day,time]=s.split('@');
+          return /^\d+$/.test(day)&&p.days[day]?.includes(time)&&s===day+'@'+time;
+        }),'禁排规则无效');
+      }
+    }
+    for(const x of p.plan){
+      fields(x,'id d k lock');
+      const q=tasks.get(x.id);
+      ensure(q&&number(x.d,0,p.days.length-1)&&number(x.k,0,p.days[x.d].length-q.b)&&flags(x,['lock']),'课表位置无效或缺少对应的任教任务');
+    }
+    if(p.backup!==undefined){ensure(!backup);table(p.backup,true)}
+  }
+  for(const p of db.tables)table(p);
+  ensure(db.tables.some(p=>p.id===db.current),'当前课表不存在');
+  const live=db.tables.filter(p=>p.enabled);
+  if(live.length)ensure(E.audit(live,db.rooms,live.some(p=>p.use)).ok,'启用课表存在冲突或缺排，请先停用并调整');
+}
+if(typeof module!=='undefined')module.exports=validateWorkspace;

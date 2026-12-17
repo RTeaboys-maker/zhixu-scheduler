@@ -2,13 +2,14 @@
 const E=engine(),$=id=>document.getElementById(id),key='zhixu.1',modal=$('modal');
 const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const uid=()=>crypto.randomUUID(),unique=a=>[...new Set(a.filter(Boolean))];
-let raw=localStorage.getItem(key),db=raw?JSON.parse(raw):structuredClone(initial),p,page=1,view=4,who='',picked=-1,selected=new Set(),timer;
+const online=typeof backend!=='undefined',readonly=online&&backend.role==='viewer';
+let raw=online?JSON.stringify(backend.state):localStorage.getItem(key),db=raw?JSON.parse(raw):structuredClone(initial),p,page=1,view=4,who='',picked=-1,selected=new Set(),timer;
 const icon=path=>`<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${path}"/></svg>`;
-const btn=(title,action,cls='')=>`<button type="button" class="${cls}" onclick="${esc(action)}">${title}</button>`;
+const btn=(title,action,cls='')=>`<button type="button" class="${cls}" data-action="${esc(action)}">${title}</button>`;
 const field=(label,id,value='',type='text')=>`<label>${label}<input id="${id}" type="${type}" value="${esc(value)}" ${type==='number'?'min="1" required':''}></label>`;
 const val=id=>$(id).value.trim(),num=id=>Number(val(id));
 const options=(arr,x)=>arr.map(a=>`<option ${a===x?'selected':''}>${esc(a)}</option>`).join('');
-const check=(id,s,x)=>`<label class="row" style="flex-direction:row"><input type="checkbox" id="${id}" ${x?'checked':''}>${s}</label>`;
+const check=(id,s,x)=>`<label class="row" ><input type="checkbox" id="${id}" ${x?'checked':''}>${s}</label>`;
 const table=(head,rows)=>`<section><table><thead><tr>${head.split(' ').map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')||'<tr><td colspan="12">暂无记录</td></tr>'}</tbody></table></section>`;
 const row=(...a)=>`<tr>${a.map(s=>`<td>${s}</td>`).join('')}</tr>`;
 function toast(s){$('notice').textContent=s;clearTimeout(timer);timer=setTimeout(()=>$('notice').textContent='',3800)}
@@ -19,6 +20,9 @@ function show(title,html,fn,ok='保存'){
 }
 function report(s,title='校验报告'){show(title,`<pre>${esc(s)}</pre>`)}
 function save(msg='已保存'){
+ if(!db.tables.some(t=>t.id===db.current))db.current=db.tables[0].id;
+ if(online)return saveServer(msg);
+
  if(localStorage.getItem(key)!==raw){alert('其他窗口已修改数据，请刷新后再操作');location.reload();return}
  const data=JSON.stringify(db);
  try{localStorage.setItem(key,data);raw=data}catch{db=raw?JSON.parse(raw):structuredClone(initial);render();throw Error('本地空间不足，请先导出备份')}
@@ -35,36 +39,38 @@ function result(a){const r=audit(a);return `<span class="pill ${r.ok?'c0':'c2'}"
 function download(name,data){
  const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([data]));link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
 }
-function backup(){download('排课备份.json',JSON.stringify(db,null,2))}
+function backup(){download('排课备份.json',JSON.stringify(db))}
 function restore(){
- show('恢复本地数据','<p>将替换全部课表和场地，请先导出当前数据备份。仅使用本软件生成的可信备份。</p><input id="file" type="file" accept=".json">',()=>{
+ show('从 JSON 恢复课表','<p>将替换当前工作区全部课表和场地，请先导出备份。只选择本软件生成的可信备份。</p><input id="file" type="file" accept=".json">',()=>{
  const f=$('file').files[0];if(!f)throw Error('请选择文件');
+ if(f.size>12*1024*1024)throw Error('备份超过 12 MB');
  f.text().then(s=>{
- const a=JSON.parse(s);if(!a.tables.length||!Array.isArray(a.rooms))throw Error();
+ const a=JSON.parse(s);validateWorkspace(a,E);
  for(const t of a.tables)E.audit([t],a.rooms,t.use);
- db=a;selected.clear();page=0;save('已恢复备份');modal.close();
+ db=a;selected.clear();page=0;modal.close();save('已恢复备份');
  }).catch(()=>$('err').textContent='无法读取此备份');return false;
  },'确认覆盖');
 }
 const names=['课表管理','课表工作台','任教计划','作息与规则','场地管理','统计与校验'];
 const paths=['M3 5h18v15H3z M3 10h18 M8 5v15','M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','M5 4h14v17H5z M9 3h6v4H9z M9 12h6 M9 16h5','M3 6h7m4 0h7M3 17h11m4 0h3M10 3h4v6h-4zM14 14h4v6h-4z','M4 21V4h11v17M15 10h5v11H2M8 8h3M8 12h3','M4 20V10h4v10z M10 20V4h4v16z M16 20v-7h4v7z'];
 function render(){
+ if(readonly&&page!==1&&page!==5)page=1;
  const previous=$('board'),offset=previous?[previous.scrollTop,previous.scrollLeft]:null;
  p=db.tables.find(a=>a.id===db.current)||db.tables[0];
- $('side').innerHTML=`<strong><svg width="33" height="33" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#69deb5"/><path d="M7 9h18L7 23h18M8 16h16" fill="none" stroke="#132942" stroke-width="3"/></svg>知序</strong><b>排课管理</b>`+names.map((n,i)=>btn(icon(paths[i])+n,`go(${i})`,page===i?'active':'')).join('')+'<b>数据维护</b>'+btn('导出全部备份','backup()')+btn('恢复本地备份','restore()')+'<small>本地版 · 0.2<br>数据保存在当前浏览器<br>请定期导出备份</small>';
- const select=`<select onchange="openTable(this.selectedIndex,page)">${db.tables.map(a=>`<option ${a===p?'selected':''}>${esc(a.name)}</option>`).join('')}</select>`;
+ $('side').innerHTML=`<strong><svg width="33" height="33" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#69deb5"/><path d="M7 9h18L7 23h18M8 16h16" fill="none" stroke="#132942" stroke-width="3"/></svg>知序</strong><b>排课管理</b>`+names.map((n,i)=>readonly&&i!==1&&i!==5?'':btn(icon(paths[i])+n,`go(${i})`,page===i?'active':'')).join('')+(online?accountMenu():'<b>数据维护</b>'+btn('导出全部备份','backup()')+btn('恢复本地备份','restore()')+'<small>离线版 · 0.2<br>仅保存至浏览器，未加密<br>请定期导出备份</small>');
+ const select=`<select data-change="table">${db.tables.map(a=>`<option ${a===p?'selected':''}>${esc(a.name)}</option>`).join('')}</select>`;
  const top=`<div class="row"><span class="muted grow">教务排课　 /　 ${names[page]}</span>${page!==0&&page!==4?select+result(p):''}</div>`;
  const header=(title,subtitle,actions)=>`<header><div><h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div><div class="row">${actions}</div></header>`;
  let html='';
  if(page===0){
  html=header('课表管理','勾选多张课表，可联合计算或合并现有结果。',btn('导入总表','importPanel(true)')+btn('联合排课','run("joint")')+btn('合并课表','run("merge")')+btn('＋ 新建课表','editTable(-1)','primary'))+
- '<input placeholder="搜索名称、级段或类型" oninput="filterRows(this.value)">'+table('选择 课表名称 级段 类型 周期 状态 操作',db.tables.map((a,i)=>row(`<input type="checkbox" ${selected.has(a.id)?'checked':''} onchange="choose(${i},this.checked)">`,btn(esc(a.name),`openTable(${i})`,'link'),esc(a.grade),esc(a.type),a.days.length+' 天',result(a)+(a.enabled?' 已启用':''),['编辑','复制',a.enabled?'停用':'启用','删除'].map((s,k)=>btn(s,`manage(${i},${k})`,'link')).join(''))));
+ '<input placeholder="搜索名称、级段或类型" data-filter="tables">'+table('选择 课表名称 级段 类型 周期 状态 操作',db.tables.map((a,i)=>row(`<input type="checkbox" ${selected.has(a.id)?'checked':''} data-table-index="${i}">`,btn(esc(a.name),`openTable(${i})`,'link'),esc(a.grade),esc(a.type),a.days.length+' 天',result(a)+(a.enabled?' 已启用':''),['编辑','复制',a.enabled?'停用':'启用','删除'].map((s,k)=>btn(s,`manage(${i},${k})`,'link')).join(''))));
  }else if(page===1){
- html=header(p.name,`${p.grade}　·　${p.type}　·　${p.days.length} 天循环　·　${p.use?'校验场地':'场地未校验'}`,btn('导入总表','importPanel(true)')+btn('导出 Excel','exportPanel()')+btn('打印','print()')+btn('独立排课','run("solo")','primary'))+metrics()+grid();
+ html=header(p.name,`${p.grade}　·　${p.type}　·　${p.days.length} 天循环　·　${p.use?'校验场地':'场地未校验'}`,(readonly?'':btn('导入总表','importPanel(true)'))+btn('导出 Excel','exportPanel()')+btn('打印','print()')+ (readonly?'':btn('独立排课','run("solo")','primary')))+metrics()+grid();
  }else if(page===2){
  html=header('任教计划','每行对应一项周期教学任务。合班用 + 分隔，教师同名时请附编号。',btn('下载模板','excelOut("template")')+btn('导入教学计划','importPanel(false)','primary')+btn('批量录入','batch()')+btn('＋ 添加任务','task(-1)','primary'))+table('班级 科目 教师 已排/计划 连排 场地 来源 操作',p.tasks.map((q,i)=>row(esc(q.c),esc(q.s),esc(q.t),done(q)+' / '+q.n,q.b+' 节',esc(q.r||'—'),esc(q.period||q.source||'本表'),btn('编辑',`task(${i})`,'link')+btn('预排',`manual(${i})`,'link')+btn('移除',`removeTask(${i})`,'link'))));
  }else if(page===3){
- html=header('作息与规则','禁排、合班、连排和指定场地在任教计划中设置。',btn('时段分类','segments()')+btn('教师互斥','mutex()')+btn('编辑周期作息','editTable(db.tables.indexOf(p))','primary'))+rulesView()+table('循环日 时段',p.days.map((a,d)=>row('第 '+(d+1)+' 天',esc(a.join('　')))))+`<div class="card">互斥教师　${esc(p.mutex.map(a=>a.join(' / ')).join('、')||'未设置')}</div>`;
+ html=header('作息与规则','禁排、合班、连排和指定场地在任教计划中设置。',btn('时段分类','segments()')+btn('教师互斥','mutex()')+btn('编辑周期作息','editTable('+db.tables.indexOf(p)+')','primary'))+rulesView()+table('循环日 时段',p.days.map((a,d)=>row('第 '+(d+1)+' 天',esc(a.join('　')))))+`<div class="card">互斥教师　${esc(p.mutex.map(a=>a.join(' / ')).join('、')||'未设置')}</div>`;
  }else if(page===4){
  html=header('场地管理','场地由全部课表共享。每次排课可单独选择是否考虑场地。',btn('＋ 添加场地','room(-1)','primary'))+table('名称 人数容量 同时班数 适用科目 禁排 状态 操作',db.rooms.map((r,i)=>row(esc(r.name),r.cap,r.limit,esc(r.subjects||'不限'),esc(r.ban||'—'),r.on?'可用':'停用',btn('编辑',`room(${i})`,'link'))));
  }else{
@@ -101,10 +107,10 @@ function manage(i,k){
  save();
 }
 function editTable(i){
- const a=db.tables[i]||{name:'',type:'行政班',grade:'高一',use:false,days:initial.tables[0].days,plan:[],tasks:[],mutex:[]};
+ const a=db.tables[i]||{name:'',type:'行政班',grade:'高一',use:false,days:online?Array.from({length:5},()=>Books.preset.slice(1,9)):initial.tables[0].days,plan:[],tasks:[],mutex:[]};
  show(i<0?'新建课表':'课表设置',`<div class="fields">${field('课表名称','nm',a.name)}${field('级段','grade',a.grade)}<label>类型<select id="type">${options(['行政班','走班'],a.type)}</select></label>${field('循环天数','count',a.days.length,'number')}</div>${check('use','考虑场地',a.use)}<p>每行对应一个循环日，时段用空格分隔。可用“扩展作息”将末行复制到剩余天数。调整作息会清空本表原有排课和锁定，请先备份。</p>${btn('扩展作息','extend()')}<textarea id="days" rows="7">${esc(a.days.map(r=>r.join(' ')).join('\n'))}</textarea>`,()=>{
  const name=val('nm'),grade=val('grade'),days=val('days').split('\n').map(r=>r.trim().split(/\s+/));
- if(!name||!grade||days.length!==num('count'))throw Error('请填写名称和级段，并核对作息行数');
+ if(!name||!grade||days.length>366||days.some(day=>day.length>48)||days.length!==num('count'))throw Error('请填写名称和级段，并核对作息行数（最多 366 天，每天 48 节）');
  days.forEach((r,d)=>{if(r.some((s,k)=>!E.valid(s)||k&&(s<=r[k-1]||E.overlap(s,r[k-1]))))throw Error('第 '+(d+1)+' 天时段格式、顺序或重叠有误')});
  const next={...a,name,grade,type:val('type'),use:$('use').checked,days,enabled:false};
  if(i<0){next.id=uid();db.tables.push(next);db.current=next.id;page=2}
@@ -121,7 +127,7 @@ function editTable(i){
 }
 function extend(){
  const a=val('days').split('\n'),n=num('count');
- if(!Number.isSafeInteger(n)||n<1||n>10000)return toast('请检查天数');
+ if(!Number.isSafeInteger(n)||n<1||n>366)return toast('循环天数须在 1 至 366 之间');
  while(a.length<n)a.push(a.at(-1));$('days').value=a.slice(0,n).join('\n');
 }
 const hint='禁排格式：1@08:00-08:45 表示第 1 天该时段，2@* 表示第 2 天全天，多个用逗号分隔。';
@@ -215,7 +221,7 @@ function csv(){
  const q=p.tasks.find(q=>q.id===x.id);
  for(const t of p.days[x.d].slice(x.k,x.k+q.b))rows.push([p.name,x.d+1,t,q.c,q.s,q.t,q.r,p.use?'考虑场地':'场地未校验']);
  }
- download(p.name+'.csv','\ufeff'+rows.map(a=>a.map(x=>'"'+String(x).replace(/^[=+@-]/,"'$&").replaceAll('"','""')+'"').join(',')).join('\r\n'));
+ download(p.name+'.csv','\ufeff'+rows.map(a=>a.map(x=>'"'+String(x).replace(/^\s*[=+@-]/,"'$&").replaceAll('"','""')+'"').join(',')).join('\r\n'));
 }
 function run(mode){
  const ps=mode==='solo'?[p]:db.tables.filter(a=>selected.has(a.id));
@@ -230,12 +236,8 @@ function run(mode){
  db.tables.push(out);selected.clear();db.current=out.id;page=1;who='';save('已生成总表');return;
  }
  const secs=num('secs');
- const worker=new Worker(URL.createObjectURL(new Blob([engine.toString(),`
- onmessage=e=>{try{
- const {ps,rooms,use,secs}=e.data;
- const result=engine().solve(ps,rooms,use,secs*1000,data=>postMessage({data}));
- postMessage({result})
- }catch(err){postMessage({result:{errors:[err.message]}})}}`],{type:'text/javascript'})));
+ if(online&&secs>300)throw Error('服务版单次最多 300 秒');
+ const worker=online?serverWorker():offlineWorker();
  show('正在排课','<progress></progress><p id="status">正在检查课时、锁定安排和资源占用…</p>');
  const stop=()=>worker.terminate();
  modal.addEventListener('close',stop,{once:true});

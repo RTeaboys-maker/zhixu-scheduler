@@ -1,10 +1,67 @@
 'use strict';
-function makeSolver({prepare,audit}){
- function solve(tables,rooms,use,ms=5000,progress=()=>{}){
+function makeSolver({prepare,audit,period,scoped}){
+ function solve(tables,rooms,use,ms=5000,progress=()=>{},scope=''){
+  if(scope){
+   if(tables.length!==1)return {errors:['分时段排课仅支持独立排课']};
+   const original=tables[0];
+   let part;
+   try{part=scoped(original,scope)}catch(e){return {errors:[e.message]}}
+   const {table,keep,ids}=part;
+   if(!table.tasks.some(q=>!ids.has(q.id)))return {errors:[scope+'没有可排任务，请核对任教计划和时段分类']};
+   const result=solve([table],rooms,use,ms,progress);
+   if(result.best){
+    const plan=[...keep,...result.best[0].plan.filter(x=>!ids.has(x.id))];
+    result.best=[{...original,plan}];
+   }
+   return result;
+  }
   const start=Date.now(), end=start+ms;
   const base=tables.map(p=>({...p,plan:p.plan.filter(x=>x.lock)}));
   const {tasks,counts,errors,choices,check,put,used}=prepare(base,rooms,use);
   const jobs=tasks.map(q=>({q,left:(q.n-counts.get(q))/q.b,opts:choices(q),prev:-1})).filter(j=>j.left>0);
+  // Imported pair and double-period rules only constrain automatic scheduling.
+  const constraints=[],byTask=new Map();
+  function add(groups,n){
+   if(groups.some(g=>!g.length))return;
+   const all=new Set(groups.flat()),rule={groups,n,jobs:jobs.filter(j=>all.has(j.q))};
+   constraints.push(rule);
+   for(const q of all){
+    if(!byTask.has(q))byTask.set(q,[]);
+    byTask.get(q).push(rule);
+   }
+  }
+  base.forEach((p,i)=>{
+   if(!p.autoRules)return;
+   const local=tasks.filter(q=>q.i===i);
+   const group=({c,s})=>local.filter(q=>q.c===c&&q.s===s);
+   for(const {s,n} of p.autoRules.doubles){
+    for(const c of new Set(local.filter(q=>q.s===s).map(q=>q.c)))add([group({c,s})],n);
+   }
+   for(const pair of p.autoRules.pairs)add(pair.map(group));
+  });
+  function satisfied({groups,n,jobs},schedule=used){
+   if(schedule===used&&jobs.some(j=>j.left))return true;
+   const slots=groups.map(group=>{
+    const set=new Set();
+    schedule.forEach((day,d)=>{
+     for(const x of day)if(group.includes(x.q))for(let h=0;h<x.q.b;h++)set.add(d*100+x.k+h);
+    });
+    return set;
+   });
+   if(groups.length===2){
+    const [a,b]=slots.sort((x,y)=>x.size-y.size);
+    return [...a].every(v=>b.has(v));
+   }
+   const p=base[groups[0][0].i],set=slots[0];
+   for(const v of [...set].sort((a,b)=>a-b)){
+    const d=Math.floor(v/100),k=v%100;
+    if(set.has(v)&&set.has(v+1)&&period(p,d,k)===period(p,d,k+1)){
+     set.delete(v+1);if(--n===0)return true;
+    }
+   }
+   return false;
+  }
+  for(const rule of constraints)if(!satisfied(rule))errors.push('锁定安排不满足连排或同步要求 · '+rule.groups[0][0].name);
   if(!tasks.length)errors.push('请先添加任教任务');
   const loads=new Map();
   for(const q of tasks){
@@ -17,6 +74,65 @@ function makeSolver({prepare,audit}){
   for(const [key,a] of loads)if(a.n>a.set.size)errors.push(key+' 需 '+a.n+' 节，可用 '+a.set.size+' 节');
   for(const j of jobs)if(j.opts.filter(x=>!check(x)).length<j.left)errors.push(j.q.name+' 可用位置不足，请检查锁定、场地或禁排');
   if(errors.length)return {errors};
+  // Large, fully populated imported timetables can often be repaired with
+  // single-class swaps. No mutation reaches the input or the fallback search.
+  function repair(){
+   if(tables.length!==1||tables[0].plan.length<100||tasks.some(q=>q.b!==1||q.groups.length!==1))return;
+   const p=tables[0],dict=new Map(tasks.map(q=>[q.id,q]));
+   const plan=p.plan.map(x=>({...x})),state=prepare([{...p,plan}],rooms,use);
+   if(state.missing.length||plan.length!==tasks.reduce((n,q)=>n+q.n,0))return;
+   const items=state.items;
+   for(const x of items)x.q=dict.get(x.q.id);
+   const movable=items.filter(x=>!x.lock);
+   const days=state.used;
+   const valid=x=>!state.check(x,new Set([x]));
+   const place=(x,d,k)=>{
+    const list=days[x.d];
+    list.splice(list.indexOf(x),1);
+    x.d=d;x.k=k;state.put(x);
+   };
+   function swap(a,b){
+    const d=a.d,k=a.k;
+    place(a,b.d,b.k);place(b,d,k);
+   }
+   const first=Date.now(),limit=first+Math.max(0,(end-first)/2);
+   let steps=0;
+   while(Date.now()<limit&&steps++<80){
+    const bad=movable.find(x=>!valid(x));
+    const failed=constraints.filter(r=>!satisfied(r,days));
+    if(!bad&&!failed.length){
+     // Keep daily subject and teacher loads at least as balanced.
+     const penalty=x=>days[x.d].reduce((sum,y)=>sum+(y.q.s===x.q.s&&x.q.c===y.q.c?15:0)+(x.q.t&&x.q.t===y.q.t?2:0),0);
+     for(let trial=0;trial<80&&movable.length&&Date.now()<limit;trial++){
+      const a=movable[Math.floor(Math.random()*movable.length)];
+      const pool=movable.filter(b=>b.q.c===a.q.c&&a.q!==b.q);
+      const b=pool[Math.floor(Math.random()*pool.length)];
+      if(!b||a.d===b.d&&a.k===b.k)continue;
+      const before=penalty(a)+penalty(b);
+      swap(a,b);
+      if(penalty(a)+penalty(b)>before||!valid(a)||!valid(b)||constraints.some(r=>!satisfied(r,days)))swap(a,b);
+      else if(trial>8)break;
+     }
+     const out=[{...p,plan:items.map((x,i)=>({...plan[i],d:x.d,k:x.k}))}];
+     if(audit(out,rooms,use).ok)return {best:out,errors:[],elapsed:Date.now()-start,nodes:steps};
+     return;
+    }
+    const focus=bad?[bad]:movable.filter(x=>failed[0].groups.some(g=>g.includes(x.q)));
+    let changed=false;
+    search:for(const a of focus)for(const b of movable){
+     if(a.q.c!==b.q.c||a.q===b.q)continue;
+     if(Date.now()>=limit)return;
+     swap(a,b);
+     if(valid(a)&&valid(b)&&constraints.filter(r=>!satisfied(r,days)).length<failed.length+(bad?1:0)){
+      changed=true;break search;
+     }
+     swap(a,b);
+    }
+    if(!changed)return;
+   }
+  }
+  const repaired=repair();
+  if(repaired)return repaired;
   let best=null,score=Infinity,nodes=0,deep=0,last=start,blocked='',timeout=false;
   const stack=[];
   function cost(x){
@@ -25,6 +141,11 @@ function makeSolver({prepare,audit}){
     if(y.q.s===x.q.s&&y.q.groups.some(c=>x.q.groups.includes(c)))v+=15;
     if(y.q.t===x.q.t)v+=2;
     if(y.q.groups.some(c=>x.q.groups.includes(c)))v++;
+    for(const {groups} of byTask.get(x.q)||[]){
+     if(groups.length===2){
+      if(groups.some(g=>g.includes(y.q)&&!g.includes(x.q))&&x.k===y.k)v-=40;
+     }else if(groups[0].includes(y.q)&&Math.abs(x.k-y.k)===1&&period(base[x.q.i],x.d,x.k)===period(base[x.q.i],y.d,y.k))v-=25;
+    }
    }
    return v;
   }
@@ -58,7 +179,7 @@ function makeSolver({prepare,audit}){
    for(const {x,i} of options){
     const extra=cost(x);
     j.left--;j.prev=i;put(x);stack.push(x);
-    const stop=dfs(sum+extra);
+    const stop=(j.left||!byTask.has(j.q)||byTask.get(j.q).every(rule=>satisfied(rule)))&&dfs(sum+extra);
     stack.pop();used[x.d].pop();j.prev=prev;j.left++;
     if(stop)return true;
    }

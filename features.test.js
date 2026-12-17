@@ -59,6 +59,44 @@ test('班级补充只补空位，已有不同内容时中止',async()=>{
  s.getCell('C3').value='冲突';const bad=await w.xlsx.writeBuffer();assert.throws(()=>B.supplement(p,bad),/不一致/);
 });
 
+test('分时段独立排课保留其他时段、锁定课、未选择的待排任务和混合任务原始课时',()=>{
+ const p=sample();
+ p.tasks[0].n=2;p.plan[1].id='q0';p.plan[1].lock=true;
+ p.tasks[1].period='晚自习';p.tasks[3].period='晚自习';p.tasks[2].period='正课';
+ p.days[0].push('20:00-20:45');
+ assert.deepEqual(E.allocation(p).get('q0'),[1,1,0]);
+ const before=structuredClone(p);
+ for(const scope of E.periods){
+  const r=E.solve([p],[],false,1000,undefined,scope);
+  assert.ok(r.best,r.errors.join());const [out]=r.best;
+  assert.deepEqual(out.tasks,p.tasks);
+  assert.deepEqual(out.plan.filter(x=>E.category(p,x.d,x.k)!==scope),p.plan.filter(x=>E.category(p,x.d,x.k)!==scope));
+  assert.ok(out.plan.some(x=>x.lock&&x.k===1&&x.id==='q0'));
+  assert.equal(out.plan.length,scope==='晚自习'?5:4);
+  assert.ok(E.audit([E.scoped(out,scope).table],[],false).ok);
+ }
+ assert.deepEqual(p,before);
+});
+test('跨时段连排保留原位置，单排时不能被其他课程占用',()=>{
+ const p=sample();p.tasks[0].b=p.tasks[0].n=2;p.tasks.splice(1,1);p.plan.splice(1,1);
+ const [out]=E.solve([p],[],false,1000,undefined,'正课').best;
+ assert.ok(E.audit([out],[],false).ok);
+ assert.deepEqual(out.plan.find(x=>x.id==='q0'),p.plan[0]);
+ assert.equal(out.plan.find(x=>x.id==='q2').k,2);
+});
+test('旧平台上1自动归入早自习，节次改名同步统计和 Excel，改名不改变分类',async()=>{
+ const p=sample();p.days=[B.preset];p.segments={[B.preset[0]]:'上午'};p.autoRules={pairs:[],doubles:[]};
+ assert.equal(B.index(p).axis[0].label,'早自习');
+ p.slotNames={'早读1':'上1','上午1':'阅读 课'};
+ const a=B.index(p);assert.equal(a.stats.find(x=>x.t==='甲').dist['上1'],1);
+ assert.equal(E.category(p,0,0),'早自习');
+ for(const mode of ['classes','staff','master','stats']){
+  const w=X.read(await B.spreadsheet(p,mode).xlsx.writeBuffer());
+  assert.ok(Object.values(w.Sheets[w.SheetNames[0]]).some(x=>x.v==='阅读 课'));
+ }
+ p.customSegments=true;assert.equal(E.category(p,0,0),'正课');
+ p.slotNames={'上午1':'上午2'};assert.throws(()=>B.index(p),/重复/);
+});
 test('离线包初始化、双浮窗及页面切换',()=>{
 const fs=require('node:fs'),vm=require('node:vm');
 const ui={main:{},side:{},modal:{showModal(){},querySelector(){return {}}},board:{scrollTo(){}},floaters:{},notice:{}};
@@ -68,6 +106,12 @@ const run=code=>vm.runInContext(code,context,{displayErrors:false});
 for(const [,code] of fs.readFileSync('排课工作台.html','utf8').matchAll(/<script>([\s\S]*?)<\/script>/g))run(code);
 
 for(let n=0;n<6;n++){run('go('+n+')');assert.ok(ui.main.innerHTML.length>200)}
+run('go(2)');assert.match(ui.main.innerHTML,/classplan/);
+assert.match(ui.main.innerHTML,/教师姓名<\/th><th>早自习<\/th><th>正课<\/th><th>晚自习/);
+assert.equal((ui.main.innerHTML.match(/data-action="chief\(/g)||[]).length,3);
+run('planCell(0,0,1)');assert.match(ui.modal.innerHTML,/编辑/);
+run('slotNames()');assert.match(ui.modal.innerHTML,/slotName0/);
+run("run('solo')");assert.match(ui.modal.innerHTML,/只排早读.*只排正课.*只排晚自习/);
 run('go(1);cell(0)');
 assert.match(ui.main.innerHTML,/data-color="red"/);assert.match(ui.floaters.innerHTML,/已固定/);
 const i=run('p.plan.findIndex(x=>gridData.tasks.get(x.id).t!==chosen.t)');

@@ -4,14 +4,89 @@ function engine(){
  function period(p,d,k){
   const time=p.days[d]?.[k];
   if(!time)return '';
+  // Older platform imports counted the morning study period as 上午1.
+  if(k===0&&p.autoRules&&p.segments?.[time]==='上午'&&!p.customSegments&&p.days[d].length===13)return '早读';
+  if(!p.segments?.[time]&&k===0&&time<'12:00'&&p.days[d].filter(t=>t<'12:00').length===5)return '早读';
   return p.segments?.[time]|| (time<'08:00'?'早读':time<'12:00'?'上午':time<'18:00'?'下午':'晚上');
  }
- function matches(q,r){return q[r.by]===r.target}
+ const periods=['早自习','正课','晚自习'];
+ function slotInfo(p){
+  const labels=new Map();
+  return p.days.map((day,d)=>{
+   const number={};let order=0;
+   return day.map((time,k)=>{
+    const part=period(p,d,k),i=number[part]=(number[part]||0)+1;
+    const key=part+i,base=part==='早读'?'早自习'+(i===1?'':i):key;
+    const custom=p.slotNames?.[key],label=custom||base;
+    if(labels.has(label)&&labels.get(label)!==key)throw Error('节次名称重复，请为每一节设置不同的名称');
+    labels.set(label,key);
+    return {d,k,time,part,i,key,base,custom,label,order:part==='早读'?'':++order};
+   });
+  });
+ }
+ function category(p,d,k){
+  const part=period(p,d,k);
+  return part==='早读'?periods[0]:part==='晚上'?periods[2]:periods[1];
+ }
+ function allocation(p){
+  const result=new Map(p.tasks.map(q=>[q.id,[0,0,0]]));
+  const tasks=new Map(p.tasks.map(q=>[q.id,q]));
+  const available=new Set(p.days.flatMap((day,d)=>day.map((_,k)=>category(p,d,k))));
+  const fallback=available.size===1?[...available][0]:'正课';
+  for(const x of p.plan){
+   const q=tasks.get(x.id);
+   if(!q.period)for(let h=0;h<q.b;h++)result.get(q.id)[periods.indexOf(category(p,x.d,x.k+h))]++;
+  }
+  for(const q of p.tasks){
+   const counts=result.get(q.id);
+   counts[periods.indexOf(q.period||fallback)]+=Math.max(0,q.n-counts.reduce((a,b)=>a+b,0));
+  }
+  return result;
+ }
+ function scoped(p,scope){
+  if(!periods.includes(scope))throw Error('请选择有效的排课时段');
+  const budget=allocation(p),tasks=new Map(p.tasks.map(q=>[q.id,q]));
+  const total=new Map(p.tasks.map(q=>[q.id,0]));
+  const keep=[],plan=[],cross=[];
+  for(const x of p.plan){
+   const q=tasks.get(x.id);
+   total.set(x.id,total.get(x.id)+q.b);
+   if(total.get(x.id)>q.n)throw Error('请先处理超排课时 · '+q.c+' '+q.s);
+   let inside=0;
+   for(let h=0;h<q.b;h++)if(category(p,x.d,x.k+h)===scope)inside++;
+   if(inside===q.b&&(!q.period||q.period===scope))plan.push(x);
+   else{
+    keep.push(x);
+    if(q.period===scope||q.period&&inside)throw Error('请先核对跨时段的指定课程 · '+q.c+' '+q.s);
+    if(!q.period&&inside){
+     budget.get(q.id)[periods.indexOf(scope)]-=inside;
+     cross.push({...x,lock:true});
+    }
+   }
+  }
+  const selected=[];
+  for(const q of p.tasks){
+   const counts=budget.get(q.id),n=counts[periods.indexOf(scope)];
+   if(n)selected.push({...q,n,period:scope});
+  }
+  const autoRules=p.autoRules&&{...p.autoRules,doubles:scope==='正课'?p.autoRules.doubles:[]};
+  const reserved=new Map();
+  for(const x of cross){
+   const q=tasks.get(x.id);
+   if(!reserved.has(x.id))reserved.set(x.id,{...q,id:'cross_'+x.id,n:0});
+   const extra=reserved.get(x.id);
+   while(tasks.has(extra.id))extra.id='_'+extra.id;
+   extra.n+=q.b;x.id=extra.id;
+  }
+  const ids=new Set([...reserved.values()].map(q=>q.id));
+  return {table:{...p,tasks:[...selected,...reserved.values()],plan:[...plan,...cross],autoRules},keep,ids};
+ }
+ function matches(q,r){return r.by==='school'||r.by==='grade'||q[r.by]===r.target}
  function restricted(p,q,d,k){
-  const time=p.days[d][k],part=period(p,d,k);
-  if(q.period&&q.period!==(part==='早读'?'早自习':part==='晚上'?'晚自习':'正课'))return '不属于'+q.period+'时段';
+  const time=p.days[d][k];
+  if(q.period&&q.period!==category(p,d,k))return '不属于'+q.period+'时段';
   const rule=p.rules?.find(r=>matches(q,r)&&r.slots.includes(d+'@'+time));
-  if(rule)return ({t:'教师',s:'学科',id:'课程'})[rule.by]+'禁排';
+  if(rule)return ({t:'教师',s:'学科',id:'课程',school:'全校',grade:'年级'})[rule.by]+'禁排';
   return '';
  }
  const overlap=(a,b)=>a.slice(0,5)<b.slice(6)&&b.slice(0,5)<a.slice(6);
@@ -123,16 +198,31 @@ function engine(){
   const {days}=prepare(ps,rooms,use);
   if(days.some(row=>row.some((s,i)=>i&&overlap(s,row[i-1]))))throw Error('作息时段交叠，请先统一各表的节次起止时间');
   const out={id,name,grade:[...new Set(ps.map(p=>p.grade))].join('/'),type:ps.some(p=>p.type==='走班')?'走班':'行政班',days,use,tasks:[],plan:[],mutex:ps.flatMap(p=>p.mutex)};
-  out.rules=[];out.segments={};
+  out.rules=[];out.segments={};out.slotNames={};out.customSegments=true;
   ps.forEach((p,i)=>{
-   Object.assign(out.segments,p.segments);
-   for(const r of p.rules||[])out.rules.push({...r,target:r.by==='id'?i+'_'+r.target:r.target});
+   Object.assign(out.slotNames,p.slotNames);
+   p.days.forEach((day,d)=>day.forEach((t,k)=>out.segments[t]=period(p,d,k)));
+   for(const r of p.rules||[]){
+    if(r.by==='grade'){
+     for(const q of p.tasks)out.rules.push({...r,by:'id',target:i+'_'+q.id});
+    }else out.rules.push({...r,target:r.by==='id'?i+'_'+r.target:r.target});
+   }
+   if(p.autoRules){
+    out.autoRules??={pairs:[],doubles:[]};
+    out.autoRules.pairs.push(...p.autoRules.pairs);
+    out.autoRules.doubles.push(...p.autoRules.doubles);
+   }
    for(const q of p.tasks){
     const windows=q.windows||p.days.flatMap((slots,d)=>slots.map((t,k)=>({d,times:slots.slice(k,k+q.b)})).filter(w=>w.times.length===q.b));
     out.tasks.push({...q,windows,id:i+'_'+q.id,source:q.source||p.name});
    }
    for(const x of p.plan)out.plan.push({...x,id:i+'_'+x.id,k:days[x.d].indexOf(p.days[x.d][x.k])});
   });
+  out.rules=Array.from(out.rules.reduce((m,r)=>{
+   const key=JSON.stringify([r.by,r.target]),prev=m.get(key);
+   m.set(key,prev?{...r,slots:[...new Set([...prev.slots,...r.slots])]}:r);return m;
+  },new Map()).values());
+  slotInfo(out);
   const after=audit([out],rooms,use);
   if(!after.ok)throw Error('合并后连排或时段不兼容，请对齐作息');
   return out;
@@ -153,6 +243,6 @@ function engine(){
    return other;
   };
  }
- return {split,valid,overlap,audit,prepare,merge,period,matches,restricted,swapper};
+ return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,matches,restricted,swapper};
 }
 if(typeof module!=='undefined'){const core=engine();module.exports={...core,solve:require('./solver')(core)}}

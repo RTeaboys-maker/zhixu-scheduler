@@ -63,7 +63,7 @@ const backend=(()=>{
     window.addEventListener('pageshow',event=>{if(event.persisted)location.reload()});
   }
   async function start(){
-    const {setup,authenticated}=await request('status');
+    const {setup,authenticated,pending}=await request('status');
     if(proof&&authenticated)return loadApp();
     sessionStorage.removeItem(proofKey);proof=null;
     byId('loginTitle').textContent=setup?'设置首位管理员':'登录排课工作台';
@@ -71,6 +71,7 @@ const backend=(()=>{
       byId('help').textContent='请通过「启动排课服务」窗口中的一次性链接完成初始化。';return;
     }
     byId('help').textContent=setup?'请设置至少 12 个字符的密码并妥善保管。管理员密码丢失后无法通过重置密码解密课表。':'数据保存在本机 SQLite 数据库中。关闭服务后需重新登录。';
+    if(pending)byId('help').textContent='有一份加密的平台课表待导入。管理员登录后将追加正式表和预排草稿，保留原课表。';
     const form=byId('loginForm'),submit=byId('signin');
     form.hidden=false;
     if(setup){
@@ -86,6 +87,7 @@ const backend=(()=>{
         const data=await request(setup?'setup':'login','POST',{name:byId('account').value.trim(),password,ticket});
         proof=data.proof;sessionStorage.setItem(proofKey,proof);
         form.reset();await loadApp();
+        if(data.notice)alert(data.notice);
       }catch(e){byId('loginError').textContent=e.message;submit.disabled=false}
     };
   }

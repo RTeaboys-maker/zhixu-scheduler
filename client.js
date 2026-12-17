@@ -34,13 +34,13 @@ function serverWorker(){
   let timer;
   return {
     terminate(){clearInterval(timer);abort.abort()},
-    async postMessage({ps,use,secs}){
+    async postMessage({ps,use,secs,scope}){
       const start=Date.now();
       timer=setInterval(()=>{
         if($('status'))$('status').textContent='正在本机服务计算 · '+Math.floor((Date.now()-start)/1000)+' 秒';
       },1000);
       try{
-        const result=await backend.request('solve','POST',{version:backend.version,ids:ps.map(t=>t.id),use,seconds:secs},abort.signal);
+        const result=await backend.request('solve','POST',{version:backend.version,ids:ps.map(t=>t.id),use,seconds:secs,scope},abort.signal);
         if(!abort.signal.aborted)this.onmessage({data:{result}});
       }catch(e){
         if(!abort.signal.aborted&&$('modal'))report(e.message,'排课中断');

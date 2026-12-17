@@ -8,6 +8,7 @@ const {storage,wrap,viewerKey}=require('./storage');
 const validate=require('./validation');
 const E=require('./engine');
 const demo=require('./demo');
+const platform=require('./platform-import');
 
 const token=()=>randomBytes(32).toString('base64url');
 const digest=s=>createHash('sha256').update(s).digest('hex');
@@ -43,7 +44,7 @@ function initialState(){
   });
   return state;
 }
-function createService({file,idleMs=30*60*1000,now=Date.now}){
+function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
   const store=storage(file),sessions=new Map();
   let first=store.version()?null:token(),loginAttempts=[],busy=false,computing=false;
   const assets=new Map([
@@ -105,7 +106,7 @@ function createService({file,idleMs=30*60*1000,now=Date.now}){
       res.writeHead(200,{'Content-Type':type+'; charset=utf-8'});res.end(text);return;
     }
     const active=s&&req.headers['x-session']===s.proof;
-    if(method==='GET'&&url==='/api/status')return send({setup:!!first,authenticated:!!active});
+    if(method==='GET'&&url==='/api/status')return send({setup:!!first,authenticated:!!active,pending:!!store.pending()});
     requireThat(url.startsWith('/api/'),404,'页面不存在');
     if(method==='POST'&&(url==='/api/login'||url==='/api/setup')){
       const input=await body(req,4096);
@@ -125,12 +126,18 @@ function createService({file,idleMs=30*60*1000,now=Date.now}){
           first=null;user={name,role:'admin',key};
         }else user=await store.verify(name,password);
         requireThat(user,401,'账号或密码错误');
+        let notice='';
+        if(!setup&&user.role==='admin'){
+          try{
+            if(platform.append(store,user,readImport))notice='已追加平台课表和预排草稿，请在作息与规则中核对。';
+          }catch{notice='平台课表未导入，已保留原表和待导入数据。请检查 Windows 用户及来源文件。'}
+        }
         store.log(name,'登录');
         drop(id);
         const session=token(),proof=token();
         sessions.set(digest(session),{...user,proof,last:now(),end:now()+8*3600000});
         setCookie(session,8*3600);
-        return send({proof});
+        return send({proof,notice});
       }finally{busy=false}
     }
     requireThat(active,401,'登录已失效，请重新登录');
@@ -189,18 +196,19 @@ function createService({file,idleMs=30*60*1000,now=Date.now}){
       return send({version:version+1});
     }
     if(method==='POST'&&url==='/api/solve'){
-      const {version,ids,use,seconds}=await body(req,65536);ensureActive();
+      const {version,ids,use,seconds,scope=''}=await body(req,65536);ensureActive();
       requireThat(version===store.version(),409,'数据已更新，请刷新');
       requireThat(Array.isArray(ids)&&ids.length&&ids.length<=300&&ids.every(i=>typeof i==='string')&&new Set(ids).size===ids.length&&
         typeof use==='boolean'&&Number.isInteger(seconds)&&seconds>=1&&seconds<=300,400,'请选择课表并设置 1 至 300 秒的计算时限');
       requireThat(!computing,429,'已有排课任务在运行');
+      requireThat(scope===''||ids.length===1&&E.periods.includes(scope),400,'独立排课时段无效');
       const state=store.read(s.key,version);
       const tables=ids.map(i=>state.tables.find(p=>p.id===i));
       requireThat(tables.every(Boolean),400,'所选课表不存在');
       for(const t of tables)delete t.backup;
       computing=true;
       try{
-        const answer=await calculate(res,{tables,rooms:state.rooms,use,seconds});
+        const answer=await calculate(res,{tables,rooms:state.rooms,use,seconds,scope});
         ensureActive();requireThat(version===store.version(),409,'计算期间课表已变更，请刷新后重试');
         return send(answer);
       }finally{computing=false}

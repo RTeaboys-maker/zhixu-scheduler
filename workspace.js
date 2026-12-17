@@ -1,5 +1,57 @@
 
 const Books=bookTools(E,XLSX,xlsxOutput(fflate,XLSX));
+let byClassPlan=true;
+function planTabs(){
+ return '<div class="row"><div class="tabs">'+btn('按班级','planMode(true)',byClassPlan?'selected':'')+btn('任务明细','planMode(false)',byClassPlan?'':'selected')+'</div>'+
+  (byClassPlan?'<input type="search" aria-label="查找班级或教师" placeholder="查找班级或教师" data-filter="tables"><small>未分类课时按实排分布，待排部分默认计入正课。</small>':'')+'</div>';
+}
+function classPlan(){
+ const {classes}=Books.index(p),subjects=Books.subjects(p),counts=E.allocation(p);
+ if(!classes.length)return '<div class="card">请导入教学计划或添加任教任务。</div>';
+ const groups=new Map();
+ for(const q of p.tasks)for(const c of E.split(q.c)){
+  const key=JSON.stringify([c,q.s]);
+  if(!groups.has(key))groups.set(key,[]);
+  groups.get(key).push(q);
+ }
+ const head='<tr><th rowspan="2">级段</th><th rowspan="2">班级</th><th rowspan="2">班主任</th>'+
+   subjects.map(s=>'<th colspan="4">'+esc(s)+'</th>').join('')+'</tr><tr>'+
+   subjects.map(()=>'<th>教师姓名</th><th>早自习</th><th>正课</th><th>晚自习</th>').join('')+'</tr>';
+ const rows=classes.map((c,i)=>{
+  const cells=subjects.map((s,j)=>{
+   const list=groups.get(JSON.stringify([c,s]))||[];
+   const values=[unique(list.map(q=>q.t||'活动')).join('、'),...E.periods.map((_,k)=>list.reduce((n,q)=>n+counts.get(q.id)[k],0))];
+   return values.map((v,k)=>'<td><button type="button" title="'+esc(c+' · '+s+' · '+(E.periods[k-1]||'教师姓名'))+'" data-action="planCell('+i+','+j+','+(k-1)+')">'+(v?esc(v):'<span>＋</span>')+'</button></td>').join('');
+  }).join('');
+  return '<tr><th>'+esc(p.grade)+'</th><th>'+esc(c)+'</th><th>'+btn(esc(p.teachers?.[c]||'＋'),'chief('+i+')','link')+'</th>'+cells+'</tr>';
+ }).join('');
+ return '<section class="classplan"><table><thead>'+head+'</thead><tbody>'+rows+'</tbody></table></section>';
+}
+function chief(i){
+ const c=Books.index(p).classes[i];
+ show('班主任 · '+c,field('姓名','chief',p.teachers?.[c]),()=>{
+  if(['__proto__','constructor','prototype'].includes(c))throw Error('班级名称无效');
+  change({...p,teachers:{...p.teachers,[c]:val('chief')}});
+ });
+}
+function planCell(i,j,band){
+ const c=Books.index(p).classes[i],s=Books.subjects(p)[j];
+ const list=p.tasks.map((q,n)=>({q,n})).filter(({q})=>E.split(q.c).includes(c)&&q.s===s);
+ if(!list.length)return task(-1,i,j,band);
+ const counts=E.allocation(p);
+ show(c+' · '+s,table('班级 教师 早自习 正课 晚自习 操作',list.map(({q,n})=>
+  row(esc(q.c),esc(q.t||'活动'),...counts.get(q.id),btn('编辑','task('+n+')','link')+btn('预排','manual('+n+')','link')+btn('移除','removeTask('+n+')','link'))))+
+  btn('新增'+(E.periods[band]||'任教')+'任务','task(-1,'+i+','+j+','+band+')','primary'));
+}
+function slotNames(){
+ const {axis}=Books.index(p);
+ show('节次名称','<p>同一节次在各循环日使用相同名称。留空恢复默认，改名不改变时段分类和已排课程。</p><div class="fields">'+
+  axis.map((a,i)=>'<label>'+esc(a.base)+' · '+esc(a.time)+'<input maxlength="24" id="slotName'+i+'" value="'+esc(a.label)+'" placeholder="'+esc(a.base)+'"></label>').join('')+'</div>',()=>{
+   const slotNames={};
+   axis.forEach((a,i)=>{const name=val('slotName'+i);if(name&&name!==a.base)slotNames[a.key]=name});
+   const next={...p,slotNames};Books.index(next);change(next,'节次名称已保存');
+  });
+}
 let gridData,paint,chosen,focusSide='right';
 function grid(){
  const a=gridData=Books.index(p);
@@ -34,7 +86,7 @@ function grid(){
  if(view===4){
   html+='<thead><tr><th>循环日</th><th>节次</th>'+a.classes.map(title).join('')+'</tr></thead><tbody>';
   a.slots.forEach((slots,d)=>slots.forEach(({k,label,time})=>{
-   html+=`<tr>${k?'':`<th rowspan="${slots.length}">${esc(Books.dayName(p,d))}</th>`}<th title="${time}">${label}</th>`;
+   html+=`<tr>${k?'':`<th rowspan="${slots.length}">${esc(Books.dayName(p,d))}</th>`}<th title="${time}">${esc(label)}</th>`;
    for(const c of a.classes){
     const arr=a.cells[d][k].filter(x=>x.cs.includes(c));
     html+='<td>'+(arr.length?arr.map(x=>button(x,d,k,c)).join(''):button(null,d,k,c))+'</td>';
@@ -44,7 +96,7 @@ function grid(){
  }else{
   html+=`<thead><tr>${title(who)}${a.slots.map((_,d)=>title(Books.dayName(p,d))).join('')}</tr></thead><tbody>`;
   for(const {label,time} of a.axis){
-   html+=`<tr><th>${label}<small>${time}</small></th>`;
+   html+=`<tr><th>${esc(label)}<small>${time}</small></th>`;
    a.slots.forEach((day,d)=>{
     const k=day.findIndex(x=>x.label===label),arr=a.cells[d][k]?.filter(x=>group(x.q).includes(who));
     html+='<td>'+(k<0?'—':arr.length?arr.map(x=>button(x,d,k)).join(''):button(null,d,k,view===0?who:''))+'</td>';
@@ -57,7 +109,7 @@ function grid(){
 function mini(t,pin){
  if(!t)return '';
  const {slots,cells,axis}=gridData;
- const content=axis.map(({label})=>'<tr><th>'+label+'</th>'+slots.map((day,d)=>{
+ const content=axis.map(({label})=>'<tr><th>'+esc(label)+'</th>'+slots.map((day,d)=>{
   const k=day.findIndex(x=>x.label===label);
   if(k<0)return '<td>—</td>';
   const x=cells[d][k].find(v=>v.q.t===t);
@@ -101,12 +153,25 @@ document.addEventListener('keydown',e=>{
 });
 function statsView(){
  const {stats,axis}=Books.index(p);
- return '<h2>教师课时分布</h2><p>按循环内每一节实际授课计数，连排逐节计，合班只计一次。</p>'+table('编号 姓名 计划 实排 '+axis.map(a=>a.label).join(' ')+' 每日分布',stats.map((x,i)=>row(i+1,esc(x.t),x.target,x.total,...axis.map(a=>x.dist[a.label]),x.daily.join(' · '))));
+ return '<h2>教师课时分布</h2><p>按循环内每一节实际授课计数，连排逐节计，合班只计一次。</p>'+table('编号 姓名 计划 实排 '+axis.map(a=>esc(a.label).replaceAll(' ','&#32;')).join(' ')+' 每日分布',stats.map((x,i)=>row(i+1,esc(x.t),x.target,x.total,...axis.map(a=>x.dist[a.label]),x.daily.join(' · '))));
 }
 let kind='t',item='',draft;
+function platformView(){
+ const a=p.platform;
+ if(!a)return '';
+ const rows=a.summary.map(([name,values])=>'<details><summary>'+esc(name)+' · '+values.length+' 条</summary><pre>'+esc(values.join('\n'))+'</pre></details>').join('');
+ const plan=a.teaching.map(r=>row(...r.map(esc))).join('');
+ return '<div class="card"><h2>平台导入核对</h2><p>按原表节序导入，第 1 节为早自习，其余上午、下午、晚上各 4 节。钟点暂用模板。任务课时依据本表实排统计，原任教计划单独保留。预排草稿独立锁定。</p>'+
+  '<p>导入时的自动排课规则为同一时段内每班各科至少满足指定次数的两节连排，合班按两门课较少的课时数同步。手工调课不强制这两类规则。</p>'+
+  '<h3>导入时未匹配的规则</h3><pre>'+esc(a.notes.join('\n')||'无')+'</pre>'+
+  '<details><summary>原始规则汇总 · '+esc(a.sourceId)+'</summary>'+rows+'</details>'+
+  '<details><summary>平台原始任教计划</summary><section><table><tbody>'+plan+'</tbody></table></section></details></div>';
+}
 function rulesView(){
  const {axis,slots,staff}=Books.index(p);
- const items=kind==='t'?staff:kind==='s'?unique(p.tasks.map(q=>q.s)):p.tasks.map(q=>q.id);
+ const targets=(p.rules||[]).filter(r=>r.by===kind).map(r=>r.target);
+ const items=kind==='t'?unique([...staff,...targets]):kind==='s'?unique([...p.tasks.map(q=>q.s),...targets]):
+  kind==='school'?['全校']:kind==='grade'?[targets[0]||p.grade+'级']:p.tasks.map(q=>q.id);
  const label=v=>{
   const q=p.tasks.find(q=>q.id===v);
   return (kind==='t'||kind==='s'||!q)?v:`${q.c} · ${q.s} ${q.t} ${q.period||''}`;
@@ -115,16 +180,17 @@ function rulesView(){
  const fixed=kind==='fixed';
  const old=(p.rules||[]).find(r=>r.by===kind&&r.target===item);
  draft=new Set(old?.slots);
- const controls=[['t','教师禁排'],['s','学科禁排'],['id','课程禁排'],['fixed','固定课程']].map(([v,n])=>btn(n,`switchRule('${v}')`,kind===v?'selected':'')).join('');
+ const titles={t:'教师禁排',s:'学科禁排',id:'课程禁排',school:'全校禁排',grade:'年级禁排',fixed:'固定课程'};
+ const controls=Object.entries(titles).map(([v,n])=>btn(n,`switchRule('${v}')`,kind===v?'selected':'')).join('');
  const active=p.plan.filter(x=>x.lock);
  const hasTask=(d,k)=>p.plan.some(x=>x.id===item&&x.d===d&&x.k===k);
- const matrix=axis.map(a=>'<tr><th>'+a.label+'</th>'+slots.map((day,d)=>{
+ const matrix=axis.map(a=>'<tr><th>'+esc(a.label)+'</th>'+slots.map((day,d)=>{
   const x=day.find(z=>z.label===a.label);
   if(!x)return '<td>—</td>';
   const set=fixed?active.some(y=>y.id===item&&y.d===d&&y.k===x.k):draft.has(d+'@'+x.time);
   return `<td><button class="mark ${set?'marked':''}" title="${x.time}" data-slot="${d},${x.k}">${set?fixed?'固定':'禁排':fixed&&hasTask(d,x.k)?'已排':'＋'}</button></td>`;
  }).join('')+'</tr>').join('');
- const summary=(p.rules||[]).map((r,i)=>row(({t:'教师禁排',s:'学科禁排',id:'课程禁排'})[r.by],esc(r.by==='id'?labelFor(r.target):r.target),r.slots.length+' 个时段',btn('查看',`inspectRule(${i})`,'link')));
+ const summary=(p.rules||[]).map((r,i)=>row(titles[r.by],esc(r.by==='id'?labelFor(r.target):r.target),r.slots.length+' 个时段',btn('查看',`inspectRule(${i})`,'link')));
  for(const x of active)summary.push(row('固定课程',esc(labelFor(x.id)),'第 '+(x.d+1)+' 天 '+p.days[x.d][x.k],btn('解锁',`unlockAt(${p.plan.indexOf(x)})`,'link')));
  return `<div class="tabs row">${controls}</div><br><div class="row"><select data-change="item">${items.map(v=>`<option value="${esc(v)}" ${v===item?'selected':''}>${esc(label(v))}</option>`).join('')}</select>${fixed?'':btn('保存禁排','saveRules()','primary')}</div><p>${fixed?'点击格子立即固定或解锁。若已排满，先选中一节原课撤回再固定。':'点击切换禁排时段，保存后生效。修改选项前请先保存。'}</p><section><table class="rules"><thead><tr><th>节次</th>${slots.map((_,i)=>`<th>第 ${i+1} 天</th>`).join('')}</tr></thead><tbody>${matrix}</tbody></table></section><h2>规则汇总</h2>`+table('类型 对象 范围 操作',summary);
 }
@@ -150,7 +216,7 @@ function saveRules(){
  if(draft.size)rules.push({by:kind,target:item,slots:[...draft]});
  const affected=p.plan.filter(x=>{
   const q=p.tasks.find(a=>a.id===x.id);
-  return q[kind]===item&&p.days[x.d].slice(x.k,x.k+q.b).some(time=>draft.has(x.d+'@'+time));
+  return E.matches(q,{by:kind,target:item})&&p.days[x.d].slice(x.k,x.k+q.b).some(time=>draft.has(x.d+'@'+time));
  });
  if(affected.some(x=>x.lock))return report('所选时段已有固定课程，请先解锁或修改禁排时段。');
  if(affected.length&&!confirm('有 '+affected.length+' 项安排违反新规则，保存后这些安排将撤回待排区。继续？'))return;
@@ -158,9 +224,12 @@ function saveRules(){
 }
 function segments(){
  const times=unique(p.days.flat()).sort();
- show('时段分类',`<p>用于统计、按时段排课和导出。请按实际作息选择。</p><div class="fields">${times.map((t,i)=>`<label>${t}<select id="part${i}">${options(['早读','上午','下午','晚上'],p.segments?.[t]||E.period({days:[times]},0,i))}</select></label>`).join('')}</div>`,()=>{
- const next={...p,segments:Object.fromEntries(times.map((t,i)=>[t,val('part'+i)]))};
- const r=audit(next);if(r.errors.length)throw Error(r.errors.join('\n'));change(next);
+ const parts=new Map(Books.index(p).slots.flat().map(s=>[s.time,s.part]));
+ show('时段分类',`<p>用于统计、按时段排课和导出。请按实际作息选择。</p><div class="fields">${times.map((t,i)=>`<label>${t}<select id="part${i}">${options(['早读','上午','下午','晚上'],parts.get(t))}</select></label>`).join('')}</div>`,()=>{
+ const next={...p,customSegments:true,segments:Object.fromEntries(times.map((t,i)=>[t,val('part'+i)]))};
+ Books.index(next);
+ const prior=audit(p).errors,added=audit(next).errors.filter(msg=>!prior.includes(msg));
+ if(added.length)throw Error(added.join('\n'));change(next);
  });
 }
 
@@ -202,7 +271,7 @@ function importPanel(total){
    }else{
     const info=Books.teaching(data,val('filter')),inherit=$('calendar').selectedIndex;
     if(!info.classes.length)throw Error('模板没有班级记录');
-    a={...info,type:'行政班',use:false,mutex:[],plan:[],days:inherit?structuredClone(p.days):Array.from({length:12},()=>Books.preset.slice()),segments:inherit?{...p.segments}:{}};
+    a={...info,type:'行政班',use:false,mutex:[],plan:[],days:inherit?structuredClone(p.days):Array.from({length:12},()=>Books.preset.slice()),segments:inherit?Object.fromEntries(Books.index(p).slots.flat().map(x=>[x.time,x.part])):{},slotNames:inherit?{...p.slotNames}:{},customSegments:!!inherit};
     if(!a.tasks.length)extra='当前选择没有课时。将保留班级、班主任和学科，暂不生成排课任务。';
     else{
      const count={};for(const day of a.days.keys())a.days[day].forEach((_,k)=>{const part=E.period(a,day,k),key=part==='早读'?'早自习':part==='晚上'?'晚自习':'正课';count[key]=(count[key]||0)+1});

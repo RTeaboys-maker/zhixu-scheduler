@@ -96,7 +96,7 @@ function bookTools(E,X,Excel){
     if(at(1,d+2)!==String(d+1))throw Error('班级表周期不一致');
     for(const {label,k} of day){
      const r=a.axis.findIndex(x=>x.label===label)+2;
-     if(at(r,1)!==label.replace('上午','上').replace('下午','下').replace('晚上','晚'))throw Error('班级表节次不匹配');
+     if(![shortLabel(day[k]),label,...(label==='早自习'?['早读']:[])].includes(at(r,1)))throw Error('班级表节次不匹配');
      const v=at(r,d+2).replaceAll('\r',''),old=a.cells[d][k].find(x=>x.cs.includes(c))?.q;
      if(old){
       if(v!==[old.s,old.t].filter(Boolean).join('\n'))diff.push(c+'班 第'+(d+1)+'天 '+label);
@@ -116,6 +116,9 @@ function bookTools(E,X,Excel){
   }
   return adds;
  }
+ function shortLabel(slot){
+  return slot.custom?slot.label:slot.label.replace('上午','上').replace('下午','下').replace('晚上','晚');
+ }
  function index(p){
   const tasks=new Map(p.tasks.map(q=>[q.id,q])),classes=distinct([...(p.classes||[]),...p.tasks.flatMap(q=>E.split(q.c))]),staff=distinct(p.tasks.map(q=>q.t));
   const order=distinct([...(p.subjects||[]),...subs,...p.tasks.map(q=>q.s)]);
@@ -130,15 +133,8 @@ function bookTools(E,X,Excel){
     cells[x.d]?.[x.k+h]?.push(a);entries.push(a);
    }
   });
-  const slots=p.days.map((day,d)=>{
-   const n={};let order=0;
-   return day.map((time,k)=>{
-    const part=E.period(p,d,k),i=n[part]=(n[part]||0)+1;
-    const label=part==='早读'?'早读'+(i===1?'':i):part+i;
-    return {d,k,time,part,i,label,order:part==='早读'?'':++order};
-   });
-  });
-  const axis=Array.from(new Map(slots.flat().map(x=>[x.label,x])).values()).sort((a,b)=>a.time.localeCompare(b.time));
+  const slots=E.slotInfo(p);
+  const axis=Array.from(new Map(slots.flat().map(x=>[x.key,x])).values()).sort((a,b)=>a.time.localeCompare(b.time));
   const stats=staff.map(t=>{
    const daily=p.days.map(()=>0),dist=Object.fromEntries(axis.map(a=>[a.label,0]));
    for(const x of entries)if(x.q.t===t){daily[x.d]++;dist[slots[x.d][x.k].label]++}
@@ -186,7 +182,8 @@ function bookTools(E,X,Excel){
    slots.forEach((day,d)=>{
     const start=s.rowCount+1;
     for(const {part,k,order} of day){
-     line(s,[dayName(p,d),part==='早读'?part:part.split('').join('\n'),order,...classes.map(c=>cells[d][k].filter(x=>x.cs.includes(c)).map(({q})=>q.s+tag(c)+(withTeacher&&q.t?'\n'+q.t:'')).join('\n'))],32);
+     const slot=day[k];
+     line(s,[dayName(p,d),part==='早读'?part:part.split('').join('\n'),slot.custom||(part==='早读'?slot.label:order),...classes.map(c=>cells[d][k].filter(x=>x.cs.includes(c)).map(({q})=>q.s+tag(c)+(withTeacher&&q.t?'\n'+q.t:'')).join('\n'))],32);
     }
     if(day.length>1)s.mergeCells(start,1,s.rowCount,1);
     group(s,2,start,day.map(x=>x.part));
@@ -206,7 +203,7 @@ function bookTools(E,X,Excel){
       if(!pos)return '';
       return cells[d][pos.k].filter(x=>byClass?x.cs.includes(v):x.q.t===v).map(({q})=>q.s+(byClass?(withTeacher&&q.t?'\n'+q.t:''):'#'+q.c)).join('\n');
      });
-     line(s,[groups[i].split('').join('\n'),a.label.replace('上午','上').replace('下午','下').replace('晚上','晚'),...data],byClass?32:24);
+     line(s,[groups[i].split('').join('\n'),shortLabel(a),...data],byClass?32:24);
     });
     group(s,1,start+2,groups);
    }
@@ -218,7 +215,7 @@ function bookTools(E,X,Excel){
   }
   return w;
  }
- return {index,dayName,preset,teaching,master,supplement,spreadsheet};
+ return {index,dayName,preset,teaching,master,supplement,spreadsheet,subjects:p=>distinct([...(p.subjects||[]),...p.tasks.map(q=>q.s),...subs])};
 }
 if(typeof module!=='undefined')module.exports=bookTools;
 

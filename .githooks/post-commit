@@ -1,0 +1,20 @@
+#!/bin/sh
+# Installed per checkout. Never publish unrelated branches or changed remotes.
+set -eu
+[ "$(git symbolic-ref -q HEAD || :)" = refs/heads/main ] || exit 0
+[ ! -d "$(git rev-parse --git-path rebase-merge)" ] || exit 0
+[ ! -d "$(git rev-parse --git-path rebase-apply)" ] || exit 0
+target=https://github.com/RTeaboys-maker/zhixu-scheduler.git
+if [ "$(git remote get-url --push --all origin)" != "$target" ]; then
+  echo "自动推送已暂停，请核对 origin 地址。" >&2
+  exit 1
+fi
+paths=$(git log --format= --name-only --diff-filter=ACMRT origin/main..HEAD)
+if printf '%s\n' "$paths" | grep -Eiq '(^|/)(data|exports|backups)/|(^|/)\.env(\.|$)|\.(dpapi|sqlite[^/]*|db|xls[xm]?|csv|tsv|pem|key|pfx|bak|zip)$'; then
+  echo "待推送提交含本机数据文件，已暂停自动推送。" >&2
+  exit 1
+fi
+if ! GIT_TERMINAL_PROMPT=0 git push origin refs/heads/main:refs/heads/main; then
+  echo "已本地提交，GitHub 未同步。请检查网络、身份和远端分支后重试。" >&2
+  exit 1
+fi

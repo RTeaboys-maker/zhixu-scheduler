@@ -12,6 +12,7 @@ function viewerState(state){
   for(const t of view.tables){
     delete t.backup;
     delete t.teachers;
+    delete t.platform;
     for(const q of t.tasks)q.students='';
   }
   return view;
@@ -44,6 +45,9 @@ function storage(file){
     PRAGMA trusted_schema=OFF;
     PRAGMA secure_delete=ON;
     PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS platform_import(
+      hash TEXT PRIMARY KEY, payload BLOB
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS accounts(
       name TEXT PRIMARY KEY, role TEXT NOT NULL CHECK(role IN ('admin','viewer')),
       salt BLOB NOT NULL, wrapped BLOB NOT NULL
@@ -126,9 +130,15 @@ function storage(file){
       if(!row)throw Error('缺少只读课表');
       return JSON.parse(unseal(key,'zhixu:viewer:v1:'+v,row.payload).toString());
     },
-    save(actor,key,expected,state,action='保存课表'){
+    enqueue(hash,payload){
+      if(!version())throw Error('请先设置管理员');
+      return sql('INSERT OR IGNORE INTO platform_import VALUES(?,?)').run(hash,payload).changes;
+    },
+    pending(){return sql('SELECT hash,payload FROM platform_import WHERE payload IS NOT NULL ORDER BY rowid LIMIT 1').get()},
+    save(actor,key,expected,state,action='保存课表',importHash){
       return tx(()=>{
         if(version()!==expected)return false;
+        if(importHash&&!sql('UPDATE platform_import SET payload=NULL WHERE hash=? AND payload IS NOT NULL').run(importHash).changes)return false;
         snapshot(key,expected+1,state);log(actor,action);return true;
       });
     },

@@ -25,7 +25,29 @@ function validateWorkspace(db, E) {
       optional(room,['subjects','ban'])&&typeof room.on==='boolean','场地设置无效');
   }
   function table(p,backup=false){
-    fields(p,'name id grade type days tasks plan use enabled mutex rules segments labels subjects teachers classes backup');
+    fields(p,'name id grade type days tasks plan use enabled mutex rules segments labels subjects teachers classes backup platform autoRules slotNames customSegments');
+    ensure(flags(p,['customSegments']));
+    if(p.slotNames!==undefined){
+      ensure(obj(p.slotNames)&&Object.entries(p.slotNames).every(([k,v])=>/^(早读|上午|下午|晚上)([1-9]|[1-3]\d|4[0-8])$/.test(k)&&str(v,24)&&v.trim()===v&&v.length>0&&!/[\r\n\t]/.test(v)),'节次名称无效');
+    }
+    if(p.platform!==undefined){
+      const a=p.platform;
+      fields(a,'sourceId notes summary teaching marks');
+      ensure(id(a.sourceId)&&list(a.notes,500)&&a.notes.every(v=>str(v,5000)));
+      ensure(list(a.summary,50)&&a.summary.every(r=>list(r,2)&&str(r[0])&&list(r[1],5000)&&r[1].every(v=>str(v,20000))));
+      ensure(list(a.teaching,5000)&&a.teaching.every(r=>strings(r,500)));
+      ensure(list(a.marks,50000)&&a.marks.every(r=>strings(r,2)&&r.length===2));
+    }
+    if(p.autoRules!==undefined){
+      const a=p.autoRules;
+      fields(a,'doubles pairs');
+      ensure(list(a.doubles,500)&&list(a.pairs,500));
+      for(const v of a.doubles){fields(v,'s n');ensure(str(v.s)&&number(v.n,1,50000))}
+      for(const pair of a.pairs){
+        ensure(list(pair,2)&&pair.length===2);
+        for(const v of pair){fields(v,'c s');ensure(str(v.c)&&str(v.s))}
+      }
+    }
     ensure(id(p.id)&&str(p.name)&&p.name&&str(p.grade)&&['行政班','走班'].includes(p.type)&&
       typeof p.use==='boolean'&&flags(p,['enabled']));
     ensure(list(p.days,366)&&p.days.length>0&&list(p.tasks,10000)&&list(p.plan,50000)&&list(p.mutex,1000),'课表规模或作息无效');
@@ -34,6 +56,7 @@ function validateWorkspace(db, E) {
         (!i||day[i-1]<=s&&!E.overlap(day[i-1],s))),'作息时间无效或重叠');
     }
     if(p.segments!==undefined)ensure(obj(p.segments)&&Object.entries(p.segments).every(([t,v])=>E.valid(t)&&['早读','上午','下午','晚上'].includes(v)));
+    if(p.slotNames)E.slotInfo(p);
     if(p.teachers!==undefined)ensure(obj(p.teachers)&&Object.entries(p.teachers).every(([k,v])=>str(k)&&str(v)&&!['__proto__','constructor','prototype'].includes(k)));
     for(const k of ['classes','subjects','labels'])if(p[k]!==undefined)ensure(strings(p[k],5000));
     for(const pair of p.mutex)ensure(strings(pair,2)&&pair.length===2);
@@ -58,7 +81,7 @@ function validateWorkspace(db, E) {
       ensure(list(p.rules,10000));
       for(const r of p.rules){
         fields(r,'by target slots');
-        ensure(['s','t','id'].includes(r.by)&&str(r.target)&&strings(r.slots,18000)&&r.slots.every(s=>{
+        ensure(['s','t','id','school','grade'].includes(r.by)&&str(r.target)&&strings(r.slots,18000)&&r.slots.every(s=>{
           const [day,time]=s.split('@');
           return /^\d+$/.test(day)&&p.days[day]?.includes(time)&&s===day+'@'+time;
         }),'禁排规则无效');

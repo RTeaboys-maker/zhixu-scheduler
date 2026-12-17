@@ -62,6 +62,9 @@ test('服务端会话、数据边界和 SQLite 持久化',async t=>{
  await t.test('服务端独立排课并拒绝启用缺课课表、异常字段和过期写入',async()=>{
    const result=await asAdmin('solve','POST',{version:1,ids:['main'],use:true,seconds:2});
    assert.equal(result.status,200);assert.equal(result.value.best[0].plan.length,90);
+   const scoped=await asAdmin('solve','POST',{version:1,ids:['am'],use:false,seconds:2,scope:'早自习'});
+   assert.equal(scoped.status,200);assert.equal(scoped.value.best[0].plan.length,9);
+   assert.equal((await asAdmin('solve','POST',{version:1,ids:['am'],use:false,seconds:2,scope:'无效'})).status,400);
    const broken=structuredClone(state);broken.tables[0].plan=[];broken.tables[0].enabled=true;
    assert.equal((await asAdmin('state','PUT',{state:broken,version:1})).status,422);
    assert.equal((await asAdmin('state','PUT',{state:{...state,bypass:1},version:1})).status,422);

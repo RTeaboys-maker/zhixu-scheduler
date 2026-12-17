@@ -68,9 +68,9 @@ function render(){
  }else if(page===1){
  html=header(p.name,`${p.grade}　·　${p.type}　·　${p.days.length} 天循环　·　${p.use?'校验场地':'场地未校验'}`,(readonly?'':btn('导入总表','importPanel(true)'))+btn('导出 Excel','exportPanel()')+btn('打印','print()')+ (readonly?'':btn('独立排课','run("solo")','primary')))+metrics()+grid();
  }else if(page===2){
- html=header('任教计划','每行对应一项周期教学任务。合班用 + 分隔，教师同名时请附编号。',btn('下载模板','excelOut("template")')+btn('导入教学计划','importPanel(false)','primary')+btn('批量录入','batch()')+btn('＋ 添加任务','task(-1)','primary'))+table('班级 科目 教师 已排/计划 连排 场地 来源 操作',p.tasks.map((q,i)=>row(esc(q.c),esc(q.s),esc(q.t),done(q)+' / '+q.n,q.b+' 节',esc(q.r||'—'),esc(q.period||q.source||'本表'),btn('编辑',`task(${i})`,'link')+btn('预排',`manual(${i})`,'link')+btn('移除',`removeTask(${i})`,'link'))));
+ html=header('任教计划','每班一行，课时按整个循环统计。点击科目下的教师或课时可编辑任务。',btn('下载模板','excelOut("template")')+btn('导入教学计划','importPanel(false)','primary')+btn('批量录入','batch()')+btn('＋ 添加任务','task(-1)','primary'))+planTabs()+(byClassPlan?classPlan():table('班级 科目 教师 已排/计划 连排 场地 来源 操作',p.tasks.map((q,i)=>row(esc(q.c),esc(q.s),esc(q.t),done(q)+' / '+q.n,q.b+' 节',esc(q.r||'—'),esc(q.period||q.source||'本表'),btn('编辑',`task(${i})`,'link')+btn('预排',`manual(${i})`,'link')+btn('移除',`removeTask(${i})`,'link')))));
  }else if(page===3){
- html=header('作息与规则','禁排、合班、连排和指定场地在任教计划中设置。',btn('时段分类','segments()')+btn('教师互斥','mutex()')+btn('编辑周期作息','editTable('+db.tables.indexOf(p)+')','primary'))+rulesView()+table('循环日 时段',p.days.map((a,d)=>row('第 '+(d+1)+' 天',esc(a.join('　')))))+`<div class="card">互斥教师　${esc(p.mutex.map(a=>a.join(' / ')).join('、')||'未设置')}</div>`;
+ html=header('作息与规则','禁排、合班、连排和指定场地在任教计划中设置。',btn('节次名称','slotNames()')+btn('时段分类','segments()')+btn('教师互斥','mutex()')+btn('编辑周期作息','editTable('+db.tables.indexOf(p)+')','primary'))+platformView()+rulesView()+table('循环日 时段',p.days.map((a,d)=>row('第 '+(d+1)+' 天',esc(a.join('　')))))+`<div class="card">互斥教师　${esc(p.mutex.map(a=>a.join(' / ')).join('、')||'未设置')}</div>`;
  }else if(page===4){
  html=header('场地管理','场地由全部课表共享。每次排课可单独选择是否考虑场地。',btn('＋ 添加场地','room(-1)','primary'))+table('名称 人数容量 同时班数 适用科目 禁排 状态 操作',db.rooms.map((r,i)=>row(esc(r.name),r.cap,r.limit,esc(r.subjects||'不限'),esc(r.ban||'—'),r.on?'可用':'停用',btn('编辑',`room(${i})`,'link'))));
  }else{
@@ -107,8 +107,8 @@ function manage(i,k){
  save();
 }
 function editTable(i){
- const a=db.tables[i]||{name:'',type:'行政班',grade:'高一',use:false,days:online?Array.from({length:5},()=>Books.preset.slice(1,9)):initial.tables[0].days,plan:[],tasks:[],mutex:[]};
- show(i<0?'新建课表':'课表设置',`<div class="fields">${field('课表名称','nm',a.name)}${field('级段','grade',a.grade)}<label>类型<select id="type">${options(['行政班','走班'],a.type)}</select></label>${field('循环天数','count',a.days.length,'number')}</div>${check('use','考虑场地',a.use)}<p>每行对应一个循环日，时段用空格分隔。可用“扩展作息”将末行复制到剩余天数。调整作息会清空本表原有排课和锁定，请先备份。</p>${btn('扩展作息','extend()')}<textarea id="days" rows="7">${esc(a.days.map(r=>r.join(' ')).join('\n'))}</textarea>`,()=>{
+ const a=db.tables[i]||{name:'',type:'行政班',grade:'高一',use:false,days:Array.from({length:5},()=>Books.preset.slice()),plan:[],tasks:[],mutex:[]};
+ show(i<0?'新建课表':'课表设置',`<div class="fields">${field('课表名称','nm',a.name)}${field('级段','grade',a.grade)}<label>类型<select id="type">${options(['行政班','走班'],a.type)}</select></label>${field('循环天数','count',a.days.length,'number')}</div>${check('use','考虑场地',a.use)}<p>每行对应一个循环日，时段用空格分隔。可用“扩展作息”将末行复制到剩余天数。${a.platform?'仅修改钟点且保持每天节数不变时，按节序保留安排和禁排。':'调整作息会清空本表原有排课和锁定，请先备份。'}</p>${btn('扩展作息','extend()')}<textarea id="days" rows="7">${esc(a.days.map(r=>r.join(' ')).join('\n'))}</textarea>`,()=>{
  const name=val('nm'),grade=val('grade'),days=val('days').split('\n').map(r=>r.trim().split(/\s+/));
  if(!name||!grade||days.length>366||days.some(day=>day.length>48)||days.length!==num('count'))throw Error('请填写名称和级段，并核对作息行数（最多 366 天，每天 48 节）');
  days.forEach((r,d)=>{if(r.some((s,k)=>!E.valid(s)||k&&(s<=r[k-1]||E.overlap(s,r[k-1]))))throw Error('第 '+(d+1)+' 天时段格式、顺序或重叠有误')});
@@ -117,10 +117,22 @@ function editTable(i){
  else{
  if(JSON.stringify(a.days)!==JSON.stringify(days)){
  if(a.tasks.some(q=>q.windows))throw Error('合并表请在源表调整作息后重新合并');
+ if(a.platform&&days.length===a.days.length&&days.every((r,d)=>r.length===a.days[d].length)){
+ next.rules=(a.rules||[]).map(r=>({...r,slots:r.slots.map(slot=>{
+  const [d,t]=slot.split('@');return d+'@'+days[d][a.days[d].indexOf(t)];
+ })}));
+ next.segments={};
+ days.forEach((r,d)=>r.forEach((t,k)=>{
+  const part=E.period(a,d,k);
+  if(next.segments[t]&&next.segments[t]!==part)throw Error('同一时间的上下午分类不一致');
+  next.segments[t]=part;
+ }));
+}else{
  if((a.plan.length||a.rules?.length)&&!confirm('调整作息将清空本表 '+a.plan.length+' 项安排（含锁定）和时段禁排矩阵，确定继续？'))return false;
  next.plan=[];next.rules=[];next.labels=[];
  }
- next.backup={...a,backup:undefined};db.tables[i]=next;
+ }
+ E.slotInfo(next);next.backup={...a,backup:undefined};db.tables[i]=next;
  }
  save();
  });
@@ -139,8 +151,8 @@ function ban(){
  }
  return s;
 }
-function task(i){
- const q=p.tasks[i]||{id:uid(),n:1,b:1,size:45};
+function task(i,ci,si,band){
+ const q=p.tasks[i]||{id:uid(),n:1,b:1,size:45,...(ci===undefined?{}:{c:Books.index(p).classes[ci],s:Books.subjects(p)[si],period:E.periods[band]||''})};
  show('任教任务',`<div class="fields">${field('班级（合班用 + 分隔）','cl',q.c)}${field('科目','sub',q.s)}${field('教师','teacher',q.t)}${field('周期总课时','qty',q.n,'number')}${field('每次连排节数（1–3）','block',q.b,'number')}${field('总人数','size',q.size||1,'number')}<label>指定场地<select id="room">${options(['不指定',...db.rooms.map(r=>r.name)],q.r||'不指定')}</select></label>${field('学生编号（逗号分隔）','kids',q.students)}</div>${field('本任务禁排','ban',q.ban)}<label>课时分类<select id="period">${options(['不限','早自习','正课','晚自习'],q.period||'不限')}</select></label><p>${hint}</p>`,()=>{
  const a={...q,c:val('cl'),s:val('sub'),t:val('teacher'),n:num('qty'),b:num('block'),size:num('size'),students:val('kids'),r:$('room').selectedIndex?val('room'):'',ban:ban(),period:val('period')==='不限'?'':val('period')};
  if(!E.split(a.c).length||!a.s||(!a.t&&!a.activity)||a.b>3||a.n%a.b)throw Error('请填全班级、科目和教师，并确保课时可整除连排节数');
@@ -156,6 +168,7 @@ function task(i){
 }
 function removeTask(i){
  const q=p.tasks[i];if(!confirm('删除 '+q.c+' '+q.s+' 及已排的 '+done(q)+' 节课（含锁定）？'))return;
+ if(modal.open)modal.close();
  change({...p,rules:(p.rules||[]).filter(r=>r.by!=='id'||r.target!==q.id),tasks:p.tasks.filter(a=>a!==q),plan:p.plan.filter(x=>x.id!==q.id)});
 }
 function batch(){
@@ -192,7 +205,16 @@ function mutex(){
 }
 function accept(plan){
  const next={...p,plan},r=audit(next);
- if(r.errors.length)throw Error(r.errors.join('\n'));
+ if(r.errors.length){
+  if(!p.platform)throw Error(r.errors.join('\n'));
+  // An imported draft can already have conflicts. Reject any new occurrence.
+  const old=audit(p).errors;
+  for(const msg of r.errors){
+   const i=old.indexOf(msg);
+   if(i<0)throw Error(msg);
+   old.splice(i,1);
+  }
+ }
  change(next);
 }
 function manual(i,d=0,k=0){
@@ -227,7 +249,8 @@ function run(mode){
  const ps=mode==='solo'?[p]:db.tables.filter(a=>selected.has(a.id));
  if(mode!=='solo'&&ps.length<2)return toast('请先勾选至少两张课表');
  const merge=mode==='merge';
- show(merge?'合并课表':mode==='joint'?'联合排课':'独立排课',`<p>${esc(ps.map(a=>a.name).join('、'))}</p>${merge?field('总表名称','merged','合并总课表'):field('计算时间上限（秒）','secs',20,'number')}${check('consider','考虑指定场地及容量',ps.some(a=>a.use))}<p>${merge?'保留源表和已有时间，校验通过后生成新表。':'仅保留锁定安排。复核通过后可选择采用，原表保留上一步备份。'}${ps.length>1?'各表须以相同日期为循环第 1 天。':'仅校验当前表。'}</p>${ps.length>1?check('aligned','已确认各表循环起点一致',false):''}`,()=>{
+ const chooseScope=mode==='solo'?`<label>排课范围<select id="scope"><option value="">全部时段</option><option value="早自习">只排早读（早自习）</option><option value="正课">只排正课</option><option value="晚自习">只排晚自习</option></select></label><p>单排时保留其他时段、锁定课和跨时段连排。未分类任务沿用实排分布，未排部分默认计入正课。只有一种时段时计入该时段。</p>`:'';
+ show(merge?'合并课表':mode==='joint'?'联合排课':'独立排课',`<p>${esc(ps.map(a=>a.name).join('、'))}</p>${chooseScope}${merge?field('总表名称','merged','合并总课表'):field('计算时间上限（秒）','secs',20,'number')}${check('consider','考虑指定场地及容量',ps.some(a=>a.use))}<p>${merge?'保留源表和已有时间，校验通过后生成新表。':'重排所选范围内未锁定的课程。复核通过后可选择采用，原表保留上一步备份。'}${ps.length>1?'各表须以相同日期为循环第 1 天。':'仅校验当前表。'}</p>${ps.length>1?check('aligned','已确认各表循环起点一致',false):''}`,()=>{
  if(ps.length>1&&!$('aligned').checked)throw Error('请核对循环起点');
  const use=$('consider').checked;
  if(merge){
@@ -235,7 +258,7 @@ function run(mode){
  const out=E.merge(ps,db.rooms,use,val('merged'),uid());
  db.tables.push(out);selected.clear();db.current=out.id;page=1;who='';save('已生成总表');return;
  }
- const secs=num('secs');
+ const secs=num('secs'),scope=mode==='solo'?val('scope'):'';
  if(online&&secs>300)throw Error('服务版单次最多 300 秒');
  const worker=online?serverWorker():offlineWorker();
  show('正在排课','<progress></progress><p id="status">正在检查课时、锁定安排和资源占用…</p>');
@@ -247,14 +270,15 @@ function run(mode){
  stop();
  if(!result.best)return report(result.errors.join('\n'),'未生成合格方案');
  const best=result.best.map(t=>({...t,use,enabled:false}));
- const r=E.audit(best,db.rooms,use);
+ const r=E.audit(scope?[E.scoped(best[0],scope).table]:best,db.rooms,use);
  if(!r.ok)return report([...r.errors,...r.missing].join('\n'));
- show('排课复核通过',`<p>${ps.length} 张课表 · ${use?'已考虑场地':'场地未校验'} · 耗时 ${(result.elapsed/1000).toFixed(2)} 秒</p><div class="card">课时全部完成　硬性冲突 0 项</div><p>将替换所选课表的未锁定安排，需重新启用课表。</p>`,()=>{
+ const full=scope?E.audit(best,db.rooms,use):r;
+ show((scope||'全部时段')+'排课复核通过',`<p>${ps.length} 张课表 · ${use?'已考虑场地':'场地未校验'} · 耗时 ${(result.elapsed/1000).toFixed(2)} 秒</p><div class="card">所选范围课时已排完，硬性冲突 0 项</div>${full.ok?'':'<p class="warning">全表仍有 '+full.errors.length+' 项冲突、'+full.missing.length+' 项待排任务，请到统计与校验查看。</p>'}<p>只替换所选范围内未锁定的安排，需重新启用课表。</p>`,()=>{
  best.forEach((t,i)=>{t.backup={...ps[i],backup:undefined};db.tables[db.tables.indexOf(ps[i])]=t});
  db.current=best[0].id;page=1;who='';save('合格方案已保存');
  },'采用方案');
  };
- worker.postMessage({ps,rooms:db.rooms,use,secs});
+ worker.postMessage({ps,rooms:db.rooms,use,secs,scope});
  return false;
  },merge?'校验并合并':'开始排课');
 }

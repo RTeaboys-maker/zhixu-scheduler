@@ -1,0 +1,29 @@
+# Dependencies and local settings
+node_modules/
+.env
+.env.*
+*.log
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Local school data, exports and backups
+*.xls
+*.xlsx
+*.xlsm
+*.csv
+*.tsv
+*.json
+!package.json
+!package-lock.json
+*.zip
+*.7z
+*.bak
+*.bundle
+*.pem
+*.key
+*.pfx
+backups/
+exports/
+data/

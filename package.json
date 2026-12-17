@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "@e965/xlsx": "^0.20.3",
+    "exceljs": "^4.4.0"
+  }
+}

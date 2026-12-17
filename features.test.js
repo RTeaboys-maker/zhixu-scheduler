@@ -1,0 +1,80 @@
+
+const {test}=require('node:test'),assert=require('node:assert/strict'),X=require('@e965/xlsx'),Excel=require('exceljs'),E=require('./engine');
+const B=require('./books')(E,X,Excel);
+function sample(){
+ const days=[['07:10-07:40','08:00-08:45','08:55-09:40','19:00-19:45']];
+ const tasks=['语文','数学','物理','活动'].map((s,i)=>({id:'q'+i,c:'01',t:['甲','乙','丙',''][i],s,b:1,n:1,activity:i===3}));
+ const plan=tasks.map((q,k)=>({id:q.id,d:0,k,lock:false}));
+ return {days,tasks,plan,grade:'2025',name:'示例',mutex:[],use:false};
+}
+test('禁排矩阵同时限制自动排课与交换的第二端',()=>{
+ for(const by of ['t','s','id']){
+ const p=sample(),q=p.tasks[2];p.rules=[{by,target:q[by],slots:['0@08:00-08:45']}];
+ assert.equal(E.audit([p],[],false).ok,true);
+ assert.match(E.swapper(p,[],1)(2),/禁排/);
+ p.plan[1].lock=true;
+ const result=E.solve([p],[],false,1000);
+ assert.ok(result.best);assert.ok(result.best[0].plan.some(x=>x.lock&&x.id==='q1'&&x.k===1));
+ assert.equal(E.audit(result.best,[],false).ok,true);
+ }
+});
+test('比较两个方向的时间冲突和锁定，预览不改动源课表',()=>{
+ const p=sample();p.tasks.push({...p.tasks[2],id:'other',c:'02'});p.plan.push({id:'other',k:1,d:0});
+ const before=structuredClone(p),preview=E.swapper(p,[],1);
+ assert.match(preview(2),/教师冲突/);assert.equal(preview(0),'');assert.deepEqual(p,before);
+ p.plan[2].lock=true;assert.match(E.swapper(p,[],1)(2),/锁定/);
+});
+test('教学计划模板含两级表头，xls 与 xlsx 读取保留前导零，区分早正晚',async()=>{
+ const w=B.spreadsheet(sample(),'template'),s=w.worksheets[0];
+ assert.equal(B.teaching(await w.xlsx.writeBuffer()).tasks.length,0);
+ s.getCell('D3').value='甲';s.getCell('E3').value=1;s.getCell('F3').value=2;s.getCell('G3').value=1;
+ const buf=await w.xlsx.writeBuffer();
+ for(const data of [buf,X.write(X.read(buf),{bookType:'xls',type:'buffer'})]){
+ const a=B.teaching(data);
+ assert.equal(a.classes[0],'01');assert.deepEqual(a.tasks.map(q=>q.period),['早自习','正课','晚自习']);
+ const p={...sample(),tasks:a.tasks,plan:[]};
+ const r=E.solve([p],[],false,1000);
+ assert.ok(r.best);assert.equal(r.best[0].plan.find(x=>x.id==='i2').k,3);
+ assert.equal(B.teaching(data,'早自习').tasks.length,1);
+ }
+ s.getCell('D3').value='';const bad=await w.xlsx.writeBuffer();assert.throws(()=>B.teaching(bad),/缺教师/);
+});
+test('三类 XLSX 及教师课时统计可回读，空白教师不计，合班连排按节统计',async()=>{
+ const p=sample();
+ for(const mode of ['master','classes','staff','stats']){
+ const bytes=await B.spreadsheet(p,mode).xlsx.writeBuffer(),w=X.read(bytes);
+ if(mode==='master')assert.equal(B.master(bytes).plan.length,4);
+ if(mode==='classes')assert.equal(w.Sheets['01班'].C3.v,'语文\n甲');
+ if(mode==='staff'){assert.equal(w.Sheets['甲'].C3.v,'语文#01');assert.equal(w.SheetNames.length,4)}
+ if(mode==='stats')assert.equal(w.Sheets['教师课时分布'].E2.v,1);
+ }
+ p.tasks[1].c='01+02';p.tasks[1].b=p.tasks[1].n=2;p.plan.splice(2,1);
+ const stat=B.index(p).stats.find(x=>x.t==='乙');
+ assert.equal(stat.total,2);assert.equal(stat.dist['上午1'],1);assert.equal(stat.dist['上午2'],1);
+});
+test('班级补充只补空位，已有不同内容时中止',async()=>{
+ const p=sample(),w=B.spreadsheet(p,'classes'),s=w.worksheets[1];
+ const dest=structuredClone(p);dest.plan.pop();dest.tasks.pop();
+ assert.equal(B.supplement(dest,await w.xlsx.writeBuffer()).length,1);
+ s.getCell('C3').value='冲突';const bad=await w.xlsx.writeBuffer();assert.throws(()=>B.supplement(p,bad),/不一致/);
+});
+
+test('离线包初始化、双浮窗及页面切换',()=>{
+const fs=require('node:fs'),vm=require('node:vm');
+const ui={main:{},side:{},modal:{showModal(){},querySelector(){return {}}},board:{scrollTo(){}},floaters:{},notice:{}};
+const context=vm.createContext({setImmediate,clearImmediate,document:{createElement(){return {}},getElementById:id=>ui[id],addEventListener(){}},localStorage:{getItem(){},setItem(){}},console,structuredClone,TextDecoder,TextEncoder,Blob,URL,setTimeout,clearTimeout,setInterval,clearInterval,queueMicrotask,crypto,atob,btoa});
+context.self=context;context.window=context;
+const run=code=>vm.runInContext(code,context,{displayErrors:false});
+for(const [,code] of fs.readFileSync('排课工作台.html','utf8').matchAll(/<script>([\s\S]*?)<\/script>/g))run(code);
+
+for(let n=0;n<6;n++){run('go('+n+')');assert.ok(ui.main.innerHTML.length>200)}
+run('go(1);cell(0)');
+assert.match(ui.main.innerHTML,/data-color="red"/);assert.match(ui.floaters.innerHTML,/已固定/);
+const i=run('p.plan.findIndex(x=>gridData.tasks.get(x.id).t!==chosen.t)');
+ui.board.onmouseover({target:{closest:()=>({dataset:{i}})}});
+assert.match(ui.floaters.innerHTML,/悬停预览/);assert.match(ui.floaters.innerHTML,/已固定/);
+ui.board.onmouseleave();assert.doesNotMatch(ui.floaters.innerHTML,/悬停预览/);
+run('go(3);kind="fixed";render()');assert.match(ui.main.innerHTML,/已排/);
+run('go(1);exportPanel()');assert.match(ui.modal.innerHTML,/教师课表_一师一表/);
+});
+

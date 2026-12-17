@@ -111,6 +111,14 @@ function append(store,user,read=unpack){
  const pending=store.pending();
  if(!pending)return;
  const version=store.version(),state=store.read(user.key,version);
+ if(pending.hash.startsWith('plan:')){
+  const {classes,added,total,errors}=require('./draft-plan').complete(state,pending);
+  validate(state,E);
+  check(Buffer.byteLength(JSON.stringify(state))<12*1024*1024);
+  check(store.save(user.name,user.key,version,state,'补全预排任教计划',pending.hash));
+  return '已补全预排任教计划，共 '+classes+' 个班，新增 '+added+' 节，计划共 '+total+' 节。已排课程及锁定状态保留。'+
+   (errors?'当前存在 '+errors+' 项冲突，灰格显示原因。':'')+'请在「统计与校验」核对待排课时及各时段差异。';
+ }
  if(pending.hash.startsWith('repair:')){
   const [,original]=read(pending.payload,pending.hash.slice(7));
   const index=state.tables.findIndex(p=>p.id===original.id);

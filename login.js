@@ -63,7 +63,7 @@ const backend=(()=>{
     window.addEventListener('pageshow',event=>{if(event.persisted)location.reload()});
   }
   async function start(){
-    const {setup,authenticated,pending,repair}=await request('status');
+    const {setup,authenticated,pending,repair,plan}=await request('status');
     if(proof&&authenticated)return loadApp();
     sessionStorage.removeItem(proofKey);proof=null;
     byId('loginTitle').textContent=setup?'设置首位管理员':'登录排课工作台';
@@ -71,7 +71,7 @@ const backend=(()=>{
       byId('help').textContent='请通过「启动排课服务」窗口中的一次性链接完成初始化。';return;
     }
     byId('help').textContent=setup?'请设置至少 12 个字符的密码并妥善保管。管理员密码丢失后无法通过重置密码解密课表。':'数据保存在本机 SQLite 数据库中。关闭服务后需重新登录。';
-    if(pending)byId('help').textContent=repair?'管理员登录后将校验并修复预排草稿，保留原稿备份，正式课表不变。':'有一份加密的平台课表待导入。管理员登录后将追加正式表和预排草稿，保留原课表。';
+    if(pending)byId('help').textContent=plan?'管理员登录后将按正式总表补全预排任教计划，保留草稿备份、已排课程及锁定状态。':repair?'管理员登录后将校验并修复预排草稿，保留原稿备份，正式课表不变。':'有一份加密的平台课表待导入。管理员登录后将追加正式表和预排草稿，保留原课表。';
     const form=byId('loginForm'),submit=byId('signin');
     form.hidden=false;
     if(setup){

@@ -119,7 +119,7 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
     const active=s&&req.headers['x-session']===s.proof;
     if(method==='GET'&&url==='/api/status'){
       const pending=store.pending();
-      return send({setup:!!first,authenticated:!!active,pending:!!pending,repair:pending?.hash.startsWith('repair:')});
+      return send({setup:!!first,authenticated:!!active,pending:!!pending,repair:pending?.hash.startsWith('repair:'),plan:pending?.hash.startsWith('plan:')});
     }
     requireThat(url.startsWith('/api/'),404,'页面不存在');
     if(method==='POST'&&(url==='/api/login'||url==='/api/setup')){
@@ -145,7 +145,10 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
           try{
             const saved=platform.append(store,user,readImport);
             if(saved)notice=typeof saved==='string'?saved:'已追加平台课表和预排草稿，请在作息与规则中核对。';
-          }catch{notice=store.pending()?.hash.startsWith('repair:')?'预排草稿未通过修复校验，已保留原稿。请检查课时、手动锁定和禁排规则。':'平台课表未导入，已保留原表和待导入数据。请检查 Windows 用户及来源文件。'}
+          }catch{
+            const hash=store.pending()?.hash;
+            notice=hash?.startsWith('plan:')?'任教计划未补全，原表已保留。请核对正式表与预排草稿名称、班级和任教任务。':
+             hash?.startsWith('repair:')?'预排草稿未通过修复校验，已保留原稿。请检查课时、手动锁定和禁排规则。':'平台课表未导入，已保留原表和待导入数据。请检查 Windows 用户及来源文件。'}
         }
         store.log(name,'登录');
         drop(id);

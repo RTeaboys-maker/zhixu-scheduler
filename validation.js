@@ -63,11 +63,13 @@ function validateWorkspace(db, E) {
     for(const pair of p.mutex)ensure(strings(pair,2)&&pair.length===2);
     const tasks=new Map();
     for(const q of p.tasks){
-      fields(q,'id c s t b n r size students ban activity source windows period');
+      fields(q,'id c s t b n r size students ban activity source windows period hours');
       ensure(id(q.id)&&!tasks.has(q.id)&&str(q.c)&&E.split(q.c).length&&str(q.s)&&q.s&&str(q.t)&&
         (q.t||q.activity===true)&&flags(q,['activity'])&&number(q.b,1,3)&&number(q.n,1,50000)&&q.n%q.b===0&&
         (q.size===undefined||number(q.size,0,100000))&&optional(q,['r','students','ban','source'])&&
         [undefined,'','早自习','正课','晚自习'].includes(q.period),'任教任务或课时无效');
+      if(q.hours!==undefined)ensure(!q.period&&q.b===1&&list(q.hours,3)&&q.hours.length===3&&
+        q.hours.every(n=>number(n,0,50000))&&q.hours.reduce((n,v)=>n+v,0)===q.n,'分时段课时与总课时不一致');
       if(q.windows!==undefined){
         ensure(list(q.windows,18000));
         for(const w of q.windows){

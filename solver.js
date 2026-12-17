@@ -1,5 +1,5 @@
 'use strict';
-function makeSolver({prepare,audit,period,scoped}){
+function makeSolver({prepare,audit,period,scoped,category,periods}){
  function solve(tables,rooms,use,ms=5000,progress=()=>{},scope=''){
   if(scope){
    if(tables.length!==1)return {errors:['分时段排课仅支持独立排课']};
@@ -17,8 +17,16 @@ function makeSolver({prepare,audit,period,scoped}){
   }
   const start=Date.now(), end=start+ms;
   const base=tables.map(p=>({...p,plan:p.plan.filter(x=>x.lock)}));
-  const {tasks,counts,errors,choices,check,put,used}=prepare(base,rooms,use);
-  const jobs=tasks.map(q=>({q,left:(q.n-counts.get(q))/q.b,opts:choices(q),prev:-1})).filter(j=>j.left>0);
+  const {tasks,counts,errors,choices,check,put,used,actual}=prepare(base,rooms,use);
+  const jobs=tasks.flatMap(q=>{
+   const opts=choices(q);
+   if(!q.hours)return [{q,left:(q.n-counts.get(q))/q.b,opts,prev:-1}];
+   return q.hours.map((n,i)=>{
+    const left=n-(actual.get(q)?.[i]||0);
+    if(left<0)errors.push(q.name+' 锁定课时超过'+periods[i]+'计划');
+    return {q,left,opts:opts.filter(x=>category(base[q.i],x.d,x.k)===periods[i]),prev:-1};
+   });
+  }).filter(j=>j.left>0);
   // Imported pair and double-period rules only constrain automatic scheduling.
   const constraints=[],byTask=new Map();
   function add(groups,n){

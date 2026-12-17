@@ -154,8 +154,11 @@ function ban(){
 }
 function task(i,ci,si,band){
  const q=p.tasks[i]||{id:uid(),n:1,b:1,size:45,...(ci===undefined?{}:{c:Books.index(p).classes[ci],s:Books.subjects(p)[si],period:E.periods[band]||''})};
- show('任教任务',`<div class="fields">${field('班级（合班用 + 分隔）','cl',q.c)}${field('科目','sub',q.s)}${field('教师','teacher',q.t)}${field('周期总课时','qty',q.n,'number')}${field('每次连排节数（1–3）','block',q.b,'number')}${field('总人数','size',q.size||1,'number')}<label>指定场地<select id="room">${options(['不指定',...db.rooms.map(r=>r.name)],q.r||'不指定')}</select></label>${field('学生编号（逗号分隔）','kids',q.students)}</div>${field('本任务禁排','ban',q.ban)}<label>课时分类<select id="period">${options(['不限','早自习','正课','晚自习'],q.period||'不限')}</select></label><p>${hint}</p>`,()=>{
- const a={...q,c:val('cl'),s:val('sub'),t:val('teacher'),n:num('qty'),b:num('block'),size:num('size'),students:val('kids'),r:$('room').selectedIndex?val('room'):'',ban:ban(),period:val('period')==='不限'?'':val('period')};
+ const periods=q.hours?'<div class="fields">'+E.periods.map((v,j)=>'<label>'+v+'计划<input type="number" required min="0" max="50000" id="hours'+j+'" value="'+q.hours[j]+'"></label>').join('')+'</div><small>总课时按三个时段合计。此任务按单节排课。</small>':'';
+ show('任教任务',`<div class="fields">${field('班级（合班用 + 分隔）','cl',q.c)}${field('科目','sub',q.s)}${field('教师','teacher',q.t)}${q.hours?'':field('周期总课时','qty',q.n,'number')+field('每次连排节数（1–3）','block',q.b,'number')}${field('总人数','size',q.size||1,'number')}<label>指定场地<select id="room">${options(['不指定',...db.rooms.map(r=>r.name)],q.r||'不指定')}</select></label>${field('学生编号（逗号分隔）','kids',q.students)}</div>${field('本任务禁排','ban',q.ban)}${periods||`<label>课时分类<select id="period">${options(['不限','早自习','正课','晚自习'],q.period||'不限')}</select></label>`}<p>${hint}</p>`,()=>{
+ const hours=q.hours?.map((_,j)=>num('hours'+j));
+ if(hours&&(!hours.some(Boolean)||hours.some(n=>!Number.isSafeInteger(n)||n<0)||hours.reduce((n,v)=>n+v,0)>50000))throw Error('请核对计划课时');
+ const a={...q,c:val('cl'),s:val('sub'),t:val('teacher'),hours,n:hours?hours.reduce((n,v)=>n+v,0):num('qty'),b:hours?1:num('block'),size:num('size'),students:val('kids'),r:$('room').selectedIndex?val('room'):'',ban:ban(),period:hours||val('period')==='不限'?'':val('period')};
  if(!E.split(a.c).length||!a.s||(!a.t&&!a.activity)||a.b>3||a.n%a.b)throw Error('请填全班级、科目和教师，并确保课时可整除连排节数');
  if(q.windows&&q.b!==a.b)throw Error('请在源表调整连排');
  const next=structuredClone(p);
@@ -221,7 +224,7 @@ function accept(plan){
 function manual(i,d=0,k=0){
  const list=p.tasks.filter(q=>done(q)<q.n);
  if(!list.length)return toast('任务已全部排完');
- show('手工预排',`<label>待排任务<select id="what">${list.map(q=>`<option ${p.tasks[i]===q?'selected':''}>${esc(q.c+' '+q.s+' '+q.t)} · 剩 ${q.n-done(q)} 节</option>`).join('')}</select></label><label>开始时段<select id="when">${p.days.map((r,j)=>r.map((s,l)=>`<option value="${j},${l}" ${d===j&&k===l?'selected':''}>第 ${j+1} 天 ${s}</option>`).join('')).join('')}</select></label>${check('fixed','锁定该安排',true)}`,()=>{
+ show('手工预排',`<label>待排任务<select id="what">${list.map(q=>`<option ${p.tasks[i]===q?'selected':''}>${esc(q.c+' '+q.s+' '+q.t+' '+(q.period||''))} · 剩 ${q.n-done(q)} 节</option>`).join('')}</select></label><label>开始时段<select id="when">${p.days.map((r,j)=>r.map((s,l)=>`<option value="${j},${l}" ${d===j&&k===l?'selected':''}>第 ${j+1} 天 ${s}</option>`).join('')).join('')}</select></label>${check('fixed','锁定该安排',true)}`,()=>{
  const [d,k]=val('when').split(',').map(Number);
  accept([...p.plan,{id:list[$('what').selectedIndex].id,d,k,lock:$('fixed').checked}]);
  });

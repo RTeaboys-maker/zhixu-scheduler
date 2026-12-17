@@ -3,7 +3,7 @@ const Books=bookTools(E,XLSX,xlsxOutput(fflate,XLSX));
 let byClassPlan=true;
 function planTabs(){
  return '<div class="row"><div class="tabs">'+btn('按班级','planMode(true)',byClassPlan?'selected':'')+btn('任务明细','planMode(false)',byClassPlan?'':'selected')+'</div>'+
-  (byClassPlan?'<input type="search" aria-label="查找班级或教师" placeholder="查找班级或教师" data-filter="tables"><small>未分类课时按实排分布，待排部分默认计入正课。</small>':'')+'</div>';
+  (byClassPlan?'<input type="search" aria-label="查找班级或教师" placeholder="查找班级或教师" data-filter="tables"><small>补全的课时按总表计划显示。未分类课时按实排分布，待排部分默认计入正课。</small>':'')+'</div>';
 }
 function classPlan(){
  const {classes}=Books.index(p),subjects=Books.subjects(p),counts=E.allocation(p);
@@ -110,22 +110,28 @@ function grid(){
  if(!list.includes(who))who=list[0]||'';
  const tabs=(readonly?[4,0,1,2]:[4,0,1,2,3]).map(i=>btn(['班级','教师','场地','学生','总表'][i],`switchView(${i})`,view===i?'selected':'')).join('');
  chosen=picked<0?null:a.tasks.get(p.plan[picked].id);
- const preview=chosen?E.swapper(p,db.rooms,picked):null;
+ const status=a.status=E.boardStatus(p,db.rooms);
+ const preview=chosen?status.preview(picked):null;
  const classes=chosen?E.split(chosen.c):[];
  const cache=new Map();
  paint=(x,d,k,c)=>{
-  if(!chosen)return ['',''];
-  if(x?.i===picked)return ['red','选中'];
-  if(chosen.t&&x?.q.t===chosen.t)return ['yellow','该教师的其他安排'];
-  if((c&&!classes.includes(c))||x&&!x.cs.some(v=>classes.includes(v)))return ['','其他班级'];
+  const actual=x?status.issues[x.i]:status.empty(d,k,view===1?who:'',view===2?who:'');
+  const normal=actual?['gray',actual]:['',''];
+  if(!chosen)return normal;
+  if(x?.i===picked)return ['red',actual||'选中'];
+  const other=(c&&!classes.includes(c))||x&&!x.cs.some(v=>classes.includes(v));
+  const sameTeacher=chosen.t&&x?.q.t===chosen.t;
+  if(other)return actual?normal:sameTeacher?['yellow','该教师的其他安排']:['','其他班级'];
   const key=x?x.i:d+':'+k;
   if(cache.has(key))return cache.get(key);
   const why=preview(x?.i??-1,d,k);
-  const status=!why?['blue',x?'可以直接调换':'可移入空位']:[/冲突|互斥|超限/.test(why)?'green':'',why];
-  cache.set(key,status);return status;
+  const locked=p.plan[picked].lock||x?.lock;
+  const result=why?['gray',why]:actual&&locked?normal:sameTeacher?['yellow','该教师的其他安排']:
+   locked?['','请先解锁']:['blue',x?'可以直接调换':'可移入空位'];
+  cache.set(key,result);return result;
  };
  let html=`<div class="row"><div class="tabs">${tabs}</div>${view===4?'':`<select data-change="who">${options(list,who)}</select>`}<span class="grow"></span>${readonly?'':chosen?btn('取消选中','go(1)')+btn(p.plan[picked].lock?'解锁':'锁定','toggle()')+btn('撤回','withdraw()'):btn('添加固定课','fixedPanel()')+btn('手工预排','go(2)')+btn('清空未锁定','clearFree()')+btn('还原上一步','undo()')}</div>`;
- html+=`<div class="legend row"><span class="red">选中</span><span class="blue">可直接调换</span><span class="green">有冲突</span><span class="yellow">该教师其他课</span><span>不可排课</span><small>点击行列标题批量锁定或解锁。悬停看教师课表，点蓝格调课。按 Esc 取消，F 切换浮窗位置。</small></div>`;
+ html+=`<div class="legend row"><span class="red">选中</span><span class="blue">可直接调换</span><span class="gray">禁排或冲突</span><span class="yellow">该教师其他课</span><span>未标记</span><small>点击行列标题批量锁定或解锁。悬停看教师课表，点蓝格调课。按 Esc 取消，F 切换浮窗位置。</small></div>`;
  if(view!==4&&!who||!a.classes.length)return html+'<div class="card">暂无数据，请先在任教计划中设置。</div>';
  const button=(x,d,k,c='')=>{
   const [color,why]=paint(x,d,k,c),q=x?.q;
@@ -164,8 +170,9 @@ function mini(t,pin){
   const k=day.findIndex(x=>x.label===label);
   if(k<0)return '<td>—</td>';
   const x=cells[d][k].find(v=>v.q.t===t);
-  let color=x?(x.i===picked?'red':'yellow'):'';
-  if(!x&&chosen&&pin){
+  const reason=x?gridData.status.issues[x.i]:gridData.status.empty(d,k,t);
+  let color=x?.i===picked?'red':reason?'gray':x?'yellow':'';
+  if(!x&&!reason&&chosen&&pin){
    const other=cells[d][k].find(y=>y.cs.includes(E.split(chosen.c)[0]));
    color=paint(other,d,k)[0];
   }
@@ -193,6 +200,7 @@ function attachBoard(){
   const node=e.target.closest('.period');if(!node)return;
   const {i,d,k,color}=node.dataset;
   if(readonly)return;
+  if(!chosen&&i==='-1'&&color==='gray'){toast(node.title);return}
   if(chosen&&color!=='blue'&&color!=='red'){toast(node.title||'该位置不可排课');return}
   cell(+i,+d,+k);
  };
@@ -243,18 +251,21 @@ function rulesView(){
  const titles={t:'教师禁排',chief:'班主任组禁排',s:'学科禁排',id:'课程禁排',school:'全校禁排',grade:'年级禁排',fixed:'固定课程'};
  const controls=Object.entries(titles).map(([v,n])=>btn(v==='chief'?'班主任组（'+group.size+'）':n,`switchRule('${v}')`,kind===v?'selected':'')).join('');
  const active=p.plan.filter(x=>x.lock);
- const hasTask=(d,k)=>p.plan.some(x=>x.id===item&&x.d===d&&x.k===k);
+ const fixedState=fixed&&item?E.prepare([p],db.rooms,p.use):null;
+ const task=fixedState?.tasks.find(q=>q.id===item);
  const matrix=axis.map((a,i)=>'<tr><th>'+(isGroup?btn(esc(a.label)+' · 整行','markChiefRow('+i+')','link'):esc(a.label))+'</th>'+slots.map((day,d)=>{
   const x=day.find(z=>z.label===a.label);
   if(!x)return '<td>—</td>';
-  const set=fixed?active.some(y=>y.id===item&&y.d===d&&y.k===x.k):draft.has(d+'@'+x.time);
-  return `<td><button class="mark ${set?'marked':''}" title="${x.time}" data-slot="${d},${x.k}">${set?fixed?'固定':'禁排':fixed&&hasTask(d,x.k)?'已排':'＋'}</button></td>`;
+  const hit=task&&fixedState.items.find(y=>y.id===item&&y.d===d&&y.k===x.k);
+  const set=fixed?hit?.lock:draft.has(d+'@'+x.time);
+  const why=task?fixedState.check({q:task,d,k:x.k},hit?new Set([hit]):undefined):'';
+  return `<td><button class="mark ${why?'gray':set?'marked':''}" title="${esc(why||x.time)}" data-slot="${d},${x.k}">${set?fixed?'固定':'禁排':hit?'已排':why?'不可排':'＋'}</button></td>`;
  }).join('')+'</tr>').join('');
  const summary=(p.rules||[]).map((r,i)=>row(titles[r.by],esc(r.by==='id'?labelFor(r.target):r.target),r.slots.length+' 个时段',btn('查看',`inspectRule(${i})`,'link')));
  for(const x of active)summary.push(row('固定课程',esc(labelFor(x.id)),'第 '+(x.d+1)+' 天 '+p.days[x.d][x.k],btn('解锁',`unlockAt(${p.plan.indexOf(x)})`,'link')));
  const target=isGroup?'<strong class="grow" id="chiefCount">班主任组不排课 · '+draft.size+' 个时段</strong>'+btn('清空选择','clearChiefSlots()'):
   `<select data-change="item">${items.map(v=>`<option value="${esc(v)}" ${v===item?'selected':''}>${esc(label(v))}</option>`).join('')}</select>`;
- const help=fixed?'点击格子立即固定或解锁。若已排满，先选中一节原课撤回再固定。':isGroup?'点击单格切换禁排，点击左侧节次可整行选择或取消。保存后生效。':'点击切换禁排时段，保存后生效。修改选项前请先保存。';
+ const help=fixed?'灰格表示禁排或冲突。点击格子立即固定或解锁。若已排满，先选中一节原课撤回再固定。':isGroup?'点击单格切换禁排，点击左侧节次可整行选择或取消。保存后生效。':'点击切换禁排时段，保存后生效。修改选项前请先保存。';
  return `<div class="tabs row">${controls}</div>${isGroup?groupPanel(group,classes):'<br>'}<div class="row">${target}${fixed?'':btn(isGroup?'保存班主任组禁排':'保存禁排','saveRules()','primary')}</div><p>${help}</p><section><table class="rules"><thead><tr><th>节次</th>${slots.map((_,i)=>`<th>第 ${i+1} 天</th>`).join('')}</tr></thead><tbody>${matrix}</tbody></table></section><h2>规则汇总</h2>`+table('类型 对象 范围 操作',summary);
 }
 function updateChiefCount(){

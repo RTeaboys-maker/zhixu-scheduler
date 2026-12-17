@@ -35,9 +35,10 @@ function engine(){
   const fallback=available.size===1?[...available][0]:'正课';
   for(const x of p.plan){
    const q=tasks.get(x.id);
-   if(!q.period)for(let h=0;h<q.b;h++)result.get(q.id)[periods.indexOf(category(p,x.d,x.k+h))]++;
+   if(!q.period&&!q.hours)for(let h=0;h<q.b;h++)result.get(q.id)[periods.indexOf(category(p,x.d,x.k+h))]++;
   }
   for(const q of p.tasks){
+   if(q.hours){result.set(q.id,q.hours.slice());continue}
    const counts=result.get(q.id);
    counts[periods.indexOf(q.period||fallback)]+=Math.max(0,q.n-counts.reduce((a,b)=>a+b,0));
   }
@@ -64,11 +65,16 @@ function engine(){
     }
    }
   }
+  const kept=new Map();
+  for(const x of keep)kept.set(x.id,(kept.get(x.id)||0)+1);
   const selected=[];
   for(const q of p.tasks){
    const counts=budget.get(q.id),n=counts[periods.indexOf(scope)];
-   if(n)selected.push({...q,n,period:scope});
+   if(q.hours&&n+(kept.get(q.id)||0)>q.n)throw Error(q.c+' '+q.s+' 的其他时段已超出计划，请先调整超排时段或选择全部时段排课');
+   if(n)selected.push({...q,hours:undefined,n,period:scope});
   }
+  const selectedIds=new Set(selected.map(q=>q.id));
+  if(plan.some(x=>x.lock&&!selectedIds.has(x.id)))throw Error('所选时段有计划外的锁定课程，请先核对锁定或课时');
   const autoRules=p.autoRules&&{...p.autoRules,doubles:scope==='正课'?p.autoRules.doubles:[]};
   const reserved=new Map();
   for(const x of cross){
@@ -79,7 +85,7 @@ function engine(){
    extra.n+=q.b;x.id=extra.id;
   }
   const ids=new Set([...reserved.values()].map(q=>q.id));
-  return {table:{...p,tasks:[...selected,...reserved.values()],plan:[...plan,...cross],autoRules},keep,ids};
+  return {table:{...p,tasks:[...selected,...reserved.values()],plan:[...plan.filter(x=>selectedIds.has(x.id)),...cross],autoRules},keep,ids};
  }
  function chiefs(p){
   const group=new Map();
@@ -148,7 +154,7 @@ function engine(){
  const overlap=(a,b)=>a.slice(0,5)<b.slice(6)&&b.slice(0,5)<a.slice(6);
  const valid=s=>/^(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d$/.test(s)&&s.slice(0,5)<s.slice(6);
  function prepare(tables,rooms,use){
-  const groups=tables.map(chiefs);
+  const groups=tables.map(chiefs),roomErrors=new Map();
   const errors=[], tasks=[], days=[], items=[], pairs=[], counts=new Map();
   const err=x=>errors.push(x);
   for(const [i,p] of tables.entries()){
@@ -166,7 +172,10 @@ function engine(){
     const q={...a,i,groups:split(a.c),kids:split(a.students),room:rooms.find(r=>r.name===a.r),name:p.name+' · '+a.c+' '+a.s+' '+a.t};
     tasks.push(q);
     if(dict.has(a.id)||!a.id||!q.groups.length||!a.s||(!a.t&&!a.activity)||!Number.isInteger(a.n)||a.n<1||![1,2,3].includes(a.b)||a.n%a.b)err(q.name+'：任务或连排课时无效');
-    if(use&&a.r&&(!q.room||!q.room.on||!(a.size>0)||Math.max(a.size,q.kids.length)>q.room.cap||q.room.subjects&&!split(q.room.subjects).includes(a.s)))err(q.name+'：检查场地、人数、容量或适用科目');
+    if(use&&a.r&&(!q.room||!q.room.on||!(a.size>0)||Math.max(a.size,q.kids.length)>q.room.cap||q.room.subjects&&!split(q.room.subjects).includes(a.s))){
+     roomErrors.set(q,'检查场地、人数、容量或适用科目');
+     err(q.name+'：'+roomErrors.get(q));
+    }
     dict.set(a.id,q);counts.set(q,0);
    }
    for(const x of p.plan){
@@ -236,14 +245,23 @@ function engine(){
    if(why)err(x.q.name+'：'+why);
    if(times(x.q,x.d,x.k))put(x);
   }
-  const missing=[];
+  const missing=[],actual=new Map();
+  for(const x of items)if(x.q.hours){
+   if(!actual.has(x.q))actual.set(x.q,[0,0,0]);
+   actual.get(x.q)[periods.indexOf(category(tables[x.q.i],x.d,x.k))]++;
+  }
   for(const q of tasks){
    const diff=q.n-counts.get(q);
    if(diff<0)err(q.name+' 超排 '+(-diff)+' 节');
+   if(q.hours&&actual.has(q)){
+    actual.get(q).forEach((n,i)=>{
+     if(n>q.hours[i])missing.push(q.name+' '+periods[i]+' 实排 '+n+' 节，计划 '+q.hours[i]+' 节，请调整时段');
+    });
+   }
    if(diff>0)missing.push(q.name+' 缺 '+diff+' 节');
   }
   if(!tasks.length)missing.push('请添加任教计划');
-  return {tasks,counts,errors,missing,items,choices,check,put,used,days};
+  return {tasks,counts,errors,missing,items,choices,check,put,used,days,banned,actual,roomErrors};
  }
  function audit(tables,rooms,use){
   const {errors,missing}=prepare(tables,rooms,use);
@@ -354,22 +372,39 @@ function engine(){
   }
   return {next,added,removed:removed.size,moved:[...moves].filter(x=>!selected(x)).length};
  }
- function swapper(p,rooms,index){
-  const {items,check,put,used}=prepare([p],rooms,p.use);
+ function boardStatus(p,rooms){
+  const state=prepare([p],rooms,p.use),group=chiefs(p);
+  // Recheck against all placements, excluding only the entry itself. This
+  // marks both parties to a clash regardless of their order in the plan.
+  const issues=state.items.map(x=>state.check(x,new Set([x]))||state.roomErrors.get(x.q)||'');
+  function empty(d,k,t='',r=''){
+   const why=restricted(p,{t},d,k,group);
+   if(why)return why;
+   if(p.use&&r){
+    const room=rooms.find(a=>a.name===r);
+    if(!room?.on||state.banned(room.ban,d,p.days[d][k]))return '场地禁排';
+   }
+   if(t&&p.mutex.some(pair=>pair.includes(t)&&state.used[d].some(y=>y.q.t!==t&&pair.includes(y.q.t)&&y.list.includes(p.days[d][k]))))return '教师互斥';
+   return '';
+  }
+  return {issues,empty,preview:index=>swapper(p,rooms,index,state,true)};
+ }
+ function swapper(p,rooms,index,state=prepare([p],rooms,p.use),ignoreLock=false){
+  const {items,check,put,used}=state;
   const a=items[index];
   return (i,d,k)=>{
    const b=items[i];
-   if(!a||a.lock||b?.lock||a===b)return '锁定或已选中';
+   if(!a||a===b||!ignoreLock&&(a.lock||b?.lock))return '锁定或已选中';
    const skip=new Set([a,b]);
    const x={q:a.q,d:b?b.d:d,k:b?b.k:k};
-   const reason=check(x,skip);
+   const reason=state.roomErrors.get(x.q)||check(x,skip);
    if(reason||!b)return reason;
    put(x);
-   const other=check({q:b.q,d:a.d,k:a.k},skip);
+   const other=state.roomErrors.get(b.q)||check({q:b.q,d:a.d,k:a.k},skip);
    used[x.d].pop();
    return other;
   };
  }
- return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,matches,restricted,swapper,fixActivities};
+ return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,matches,restricted,swapper,boardStatus,fixActivities};
 }
 if(typeof module!=='undefined'){const core=engine();module.exports={...core,solve:require('./solver')(core)}}

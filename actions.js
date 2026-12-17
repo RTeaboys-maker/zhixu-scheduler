@@ -28,6 +28,7 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('change',e=>{
   const el=e.target;
+  if(['consider','scope'].includes(el.id)&&$('timeEstimate'))$('timeEstimate').textContent=solveEstimate($('scope')?[p]:db.tables.filter(t=>selected.has(t.id)),$('consider').checked,$('scope')?.value||'');
   if(el.id==='unlimited')$('secs').disabled=el.checked;
   if(el.dataset.tableIndex!==undefined)choose(Number(el.dataset.tableIndex),el.checked);
   if(el.dataset.change==='table')openTable(el.selectedIndex,page);

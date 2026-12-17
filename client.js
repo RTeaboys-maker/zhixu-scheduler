@@ -31,36 +31,33 @@ async function saveServer(message){
 window.addEventListener('beforeunload',e=>{if(saving){e.preventDefault();e.returnValue=true}});
 function serverWorker(){
   const abort=new AbortController();
-  let timer,poll,job;
+  let poll,job;
   function release(){
     if(job)backend.request('solve','DELETE',{job:job.id}).catch(()=>{});
     job=null;
   }
   return {
-    terminate(){clearInterval(timer);clearTimeout(poll);abort.abort();release()},
+    terminate(){clearTimeout(poll);abort.abort();release()},
     async postMessage({ps,use,secs,scope,resume}){
       const start=resume?.start||Date.now();
-      timer=setInterval(()=>{
-        if($('status'))$('status').textContent='正在本机服务计算 · '+Math.floor((Date.now()-start)/1000)+' 秒';
-      },1000);
       const failed=e=>{
-        clearInterval(timer);
-        if(!abort.signal.aborted&&$('modal'))report(e.message+(job?'。刷新后可重新查看任务。':''),'排课中断');
+        if(!abort.signal.aborted)this.onerror(e);
       };
       const check=async()=>{
         try{
           const data=await backend.request('solve/status','GET',undefined,abort.signal);
           if(abort.signal.aborted)return;
           if(data.job.id!==job.id)throw Error('任务已变化');
-          if(!data.result){poll=setTimeout(check,1200);return}
+          if(data.job.progress)this.onmessage({data:{data:data.job.progress,trace:data.job.trace}});
+          if(!data.result){poll=setTimeout(check,Date.now()-start<1000?90:400);return}
           const result=data.result;
           if(result.plan)result.best=[{...ps[0],plan:result.plan}];
+          if(result.plans)result.best=ps.map((p,i)=>({...p,plan:result.plans[i]}));
           this.onmessage({data:{result}});
         }catch(e){failed(e)}
       };
       try{
-        const unlimited=secs==='unlimited';
-        const result=resume?{job:resume}:await backend.request('solve','POST',{version:backend.version,ids:ps.map(t=>t.id),use,seconds:secs,scope},unlimited?undefined:abort.signal);
+        const result=resume?{job:resume}:await backend.request('solve','POST',{version:backend.version,ids:ps.map(t=>t.id),use,seconds:secs,scope,live:true});
         job=result.job;
         if(abort.signal.aborted){release();return}
         if(job)return check();
@@ -127,5 +124,5 @@ Object.assign(actions,{
 render();
 if(backend.job){
   const job=backend.job;
-  startSolve([db.tables.find(t=>t.id===job.table)],job.use,'unlimited',job.scope,job);
+  startSolve(job.ids.map(id=>db.tables.find(t=>t.id===id)),job.use,job.seconds,job.scope,job);
 }

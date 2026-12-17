@@ -50,3 +50,35 @@ test('超时不能给出未经验证的成功方案',()=>{
  assert.ok(!r.best);assert.match(r.errors[0],/时间已到/);
 });
 
+test('大表匹配同时保持分时段课时、双连排、同步课、锁定、教师互斥和场地容量',()=>{
+ const p={name:'样例',days:Array.from({length:10},()=>['07:10-07:45','08:00-08:45','09:00-09:45','10:00-10:45','11:00-11:45','19:00-19:45']),
+  tasks:[],plan:[{id:'1A',d:0,k:1,lock:true}],rules:[{by:'s',target:'A',slots:['1@08:00-08:45']}],
+  autoRules:{pairs:[[{c:'1',s:'A'},{c:'2',s:'B'}]],doubles:[{s:'A',n:2}]},mutex:[['1B','3B']]};
+ const rooms=[{name:'场地',cap:50,limit:1,on:true}];
+ for(const c of ['1','2','3','4'])for(const s of ['A','B','C','D']){
+  const hours=s==='C'?[2,2,2]:[0,6,0];
+  p.tasks.push({id:c+s,s,t:c+s,c,n:6,b:1,hours,
+   students:s==='D'?'sample-id':'',size:45,r:s==='C'?'场地':''});
+ }
+ const source=structuredClone(p),events=[];
+ const result=E.solve([p],rooms,true,3000,v=>events.push(v));
+ assert.ok(result.best);assert.ok(result.attempt);assert.deepEqual(source,p);
+ const next=result.best[0];
+ assert.ok(E.audit([next],rooms,true).ok);
+ assert.deepEqual(next.plan.find(x=>x.lock),p.plan[0]);
+ assert.ok(E.solve([{...next,plan:next.plan.map(x=>({...x,lock:true}))}],rooms,true,1000).best);
+ assert.ok(events.some(x=>x.stage==='排课'&&x.task?.c&&x.task.s&&x.task.t));
+ assert.ok(events.some(x=>x.stage==='优化'&&x.feasible));
+ assert.ok(events.every(x=>x.placed>=0&&x.placed<=x.total&&x.total===96));
+ assert.equal(events.at(-1).placed,96);assert.equal(events.at(-1).stage,'复核通过');
+ assert.ok(!JSON.stringify(events).includes('sample-id'));
+});
+test('进度按课时而非课组统计，回溯计算只上报当前范围',()=>{
+ const p=one();
+ p.plan=[];p.tasks[0].b=p.tasks[0].n=2;p.days[0].push('09:00-09:45','19:00-19:45');
+ p.tasks.push({...p.tasks[0],id:'night',b:1,n:1,period:'晚自习'});
+ const trace=[];
+ const answer=E.solve([p],[],false,1000,x=>trace.push(x),'正课');
+ assert.ok(answer.best);assert.ok(trace.every(v=>v.total===2));
+ assert.equal(trace.at(-1).placed,2);assert.ok(trace.at(-1).feasible);
+});

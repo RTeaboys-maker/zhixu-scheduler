@@ -36,3 +36,8 @@
 .fixed-times{max-height:35vh;margin:0}
 .fixed-times label{cursor:pointer;align-items:center;padding:6px}
 .fixed-times label:has(:checked){background:#d9f4e9}
+.solve-panel{padding:18px 20px;border:1px solid #cce5dc;border-radius:12px;background:#f4fbf8;margin:12px 0}
+.solve-panel strong{font-size:16px;color:#116756}.solve-panel progress{display:block;margin:12px 0;height:14px}
+.solve-panel #status{margin:14px 0 6px;font-weight:600;overflow-wrap:anywhere}
+.solve-panel span,.solve-panel small,.solve-history small{color:#52677b;font-variant-numeric:tabular-nums}
+.solve-history{margin:14px 0}.solve-history summary{cursor:pointer;color:#136b61}.solve-history div{padding:5px 0;border-bottom:1px solid #edf0f3}

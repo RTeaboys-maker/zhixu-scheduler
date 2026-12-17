@@ -1,0 +1,221 @@
+'use strict';
+// Single timetable with one class per single-period lesson. Match a class's
+// occurrences to slots via augmenting paths, reserving cross-class constraints
+// first. More general resources are handled by the main solver.
+function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,validate}){
+ if(tasks.some(q=>q.b!==1||q.groups.length!==1))return;
+ const shared=table.mutex.length||tasks.some(q=>q.kids.length||use&&q.r);
+ const mutex=new Map(tasks.map(q=>[q.t,table.mutex.filter(pair=>pair.includes(q.t)).flat().filter(t=>t!==q.t)]));
+ const students=new Map(tasks.filter(q=>q.kids.length).map(q=>[q,new Set(q.kids)]));
+ if(constraints.some(rule=>rule.groups.some(g=>g.length!==1)))return;
+ const slots=[],index=table.days.map((day,d)=>day.map((_,k)=>{
+  const id=slots.length;
+  slots.push({id,d,k,part:period(table,d,k)});
+  return id;
+ }));
+ if(slots.length>1500)return;
+ const dict=new Map(tasks.map(q=>[q.id,q]));
+ const original=new Map(tasks.map(q=>[q,new Set()]));
+ for(const x of table.plan)original.get(dict.get(x.id)).add(index[x.d][x.k]);
+ const pairs=constraints.filter(r=>r.groups.length===2).map(r=>r.groups.map(g=>g[0]));
+ const doubles=new Map(constraints.filter(r=>r.n).map(r=>[r.groups[0][0],r.n]));
+ const paired=new Set(pairs.flat());
+ if(paired.size!==2*pairs.length)return;
+ const rows=new Map();
+ for(const j of jobs){
+  if(!rows.has(j.q.c))rows.set(j.q.c,[]);
+  const ids=j.opts.map(pos=>index[pos.d][pos.k]);
+  rows.get(j.q.c).push({q:j.q,n:j.left,ids,allowed:new Set(ids),band:j.band});
+ }
+ const all=[...rows.values()].flat();
+ const classes=[...rows.keys()];
+ const choose=xs=>xs[Math.floor(Math.random()*xs.length)];
+ const randomize=xs=>{
+  for(let i=xs.length-1;i>0;i--){
+   const j=Math.floor(Math.random()*(i+1));[xs[i],xs[j]]=[xs[j],xs[i]];
+  }
+  return xs;
+ };
+ let first;
+ for(let attempt=1;attempt<=18&&Date.now()<deadline;attempt++){
+  const result=build(attempt);
+  if(result)return result;
+ }
+ function build(attempt){
+  const occupied=new Map(),daily=new Map(),entries=[],movable=new Map();
+  function resource(key){
+   if(!occupied.has(key))occupied.set(key,new Set());
+   return occupied.get(key);
+  }
+  function load(key){
+   if(!daily.has(key))daily.set(key,new Int32Array(table.days.length));
+   return daily.get(key);
+  }
+  for(const job of all)job.left=job.n;
+  const classSet=q=>resource('c'+q.c);
+  const staffSet=q=>q.t&&resource('t'+q.t);
+  const occupants=shared?slots.map(()=>new Set()):null;
+  function available(q,i){
+   if(q.t&&staffSet(q).has(i))return false;
+   if(!shared)return true;
+   for(const t of mutex.get(q.t))if(resource('t'+t).has(i))return false;
+   if(!q.kids.length&&!(use&&q.room))return true;
+   let size=Math.max(q.size||0,q.kids.length),classes=1;
+   for(const other of occupants[i]){
+    if(q.kids.length&&other.kids.some(id=>students.get(q).has(id)))return false;
+    if(use&&q.room&&q.r===other.r){
+     size+=Math.max(other.size,other.kids.length);classes++;
+    }
+   }
+   return !(use&&q.room&&(classes>q.room.limit||size>q.room.cap));
+  }
+  const free=(j,i)=>j.left>0&&j.allowed.has(i)&&!classSet(j.q).has(i)&&available(j.q,i);
+  function account(q,i,step){
+   const d=slots[i].d;
+   load(q)[d]+=step;
+   if(shared){
+    if(step>0)occupants[i].add(q);else occupants[i].delete(q);
+   }
+   if(q.t){
+    load(q.t)[d]+=step;
+    if(step>0)staffSet(q).add(i);else staffSet(q).delete(i);
+   }
+  }
+  function place(q,i,job,lock=false){
+   entries.push({q,i,job,lock});
+   classSet(q).add(i);account(q,i,1);
+  }
+  function reserve(j,i){
+   place(j.q,i);j.left--;
+  }
+  for(const x of table.plan)if(x.lock)place(dict.get(x.id),index[x.d][x.k],null,true);
+  const samePart=(i,k)=>slots[k]&&slots[i].d===slots[k].d&&slots[i].part===slots[k].part;
+  const penalty=(q,i)=>{
+   const d=slots[i].d;
+   return 12*load(q)[d]+(q.t?2*load(q.t)[d]:0)-(original.get(q).has(i)?2:0);
+  };
+  function best(xs,cost){
+   let score=Infinity,answer;
+   for(const x of xs){
+    const v=cost(x)+Math.random()*5;
+    if(v<score){answer=x;score=v}
+   }
+   return answer;
+  }
+  // Allocate synchronized classes together, including their double periods.
+  function block(group,n){
+   for(let z=0;z<n;z++){
+    if(group.some(j=>j.left<2))return false;
+    const opts=group[0].ids.filter(i=>samePart(i,i+1)&&group.every(j=>free(j,i)&&free(j,i+1)));
+    const i=best(opts,x=>group.reduce((v,j)=>v+penalty(j.q,x),0));
+    if(i===undefined)return false;
+    for(const j of group){reserve(j,i);reserve(j,i+1)}
+   }
+   return true;
+  }
+  for(const pair of pairs){
+   const [small,large]=pair.slice().sort((a,b)=>a.n-b.n);
+   if(small.t&&large.t===small.t||small.c===large.c)return;
+   // Honor frozen synchronized times on either side before filling new pairs.
+   const frozen=q=>entries.filter(x=>x.lock&&x.q===q).map(x=>x.i);
+   const left=frozen(small),right=frozen(large);
+   for(const i of left){
+    if(right.includes(i))continue;
+    const j=all.find(j=>j.q===large&&free(j,i));
+    if(!j)return;
+    reserve(j,i);
+   }
+   for(const i of right){
+    if(left.includes(i))continue;
+    const j=all.find(j=>j.q===small&&free(j,i));
+    if(j)reserve(j,i);
+   }
+   let n=Math.max(doubles.get(small)||0,doubles.get(large)||0);
+   for(const j of all.filter(j=>j.q===small&&j.left).sort((a,b)=>b.left-a.left)){
+    const other=all.find(v=>v.q===large&&v.band===j.band&&v.left>=j.left);
+    if(!other)return;
+    if(n&&j.left>=2*n){if(!block([j,other],n))return;n=0}
+    while(j.left){
+     const i=best(j.ids.filter(i=>free(j,i)&&free(other,i)),i=>penalty(small,i)+penalty(large,i));
+     if(i===undefined)return;
+     reserve(j,i);reserve(other,i);
+    }
+   }
+   if(n)return;
+  }
+  for(const [q,n] of doubles){
+   if(paired.has(q))continue;
+   const options=all.filter(j=>j.q===q&&j.left>=2*n).sort((a,b)=>b.left-a.left);
+   if(!options.length||!block([options[0]],n))return;
+  }
+  const order=randomize(classes.slice());
+  if(first)order.unshift(...order.splice(order.indexOf(first),1));
+  for(const c of order){
+   if(Date.now()>=deadline)return;
+   const group=rows.get(c).filter(j=>j.left);
+   for(const j of group){
+    const taken=classSet(j.q);
+    j.open=j.ids.filter(i=>!taken.has(i)&&available(j.q,i));
+   }
+   group.sort((a,b)=>(a.open.length-a.left)-(b.open.length-b.left));
+   const owner=new Map(),seen=new Set();
+   function assign(j){
+    // Prefer a free period. When all are taken, relocate an earlier
+    // assignment along an alternating path within this class.
+    const i=best(j.open.filter(x=>!owner.has(x)),x=>penalty(j.q,x));
+    if(i!==undefined){
+     owner.set(i,j);load(j.q)[slots[i].d]++;return true;
+    }
+    for(const x of j.open){
+     if(seen.has(x))continue;
+     seen.add(x);
+     const prev=owner.get(x);
+     if(prev===j||!assign(prev))continue;
+     load(prev.q)[slots[x].d]--;load(j.q)[slots[x].d]++;
+     owner.set(x,j);return true;
+    }
+    return false;
+   }
+   for(const j of group){
+    report('排课',entries.length+owner.size,j.q,{attempt});
+    randomize(j.open);
+    for(let n=0;n<j.left;n++){
+     seen.clear();
+     if(!assign(j)){first=c;return}
+    }
+   }
+   const list=[];
+   for(const [i,j] of owner){
+    load(j.q)[slots[i].d]--;
+    place(j.q,i,j);
+    if(!paired.has(j.q))list.push(entries.at(-1));
+   }
+   if(list.length>=2)movable.set(c,list);
+  }
+  const plan=()=>entries.map(({q,i,lock})=>({id:q.id,d:slots[i].d,k:slots[i].k,lock}));
+  report('复核',entries.length,null,{attempt},true);
+  const initial=plan();
+  if(!validate(initial))return;
+  const firstAt=Date.now();
+  // Only accept swaps that reduce repeated subjects or teacher load
+  // imbalance. Locked, synchronized and reserved double periods stay put.
+  const pools=[...movable.values()];
+  let changes=0;
+  const iterations=Math.min(100000,entries.length*30);
+  for(let z=0;pools.length&&z<iterations;z++){
+   if(z%128===0&&Date.now()>=deadline)break;
+   const pool=choose(pools),a=choose(pool),b=choose(pool);
+   if(z%128===0)report('优化',entries.length,a.q,{attempt,changes,feasible:true},z===0);
+   if(a.q===b.q||slots[a.i].d===slots[b.i].d||!a.job.allowed.has(b.i)||!b.job.allowed.has(a.i))continue;
+   account(a.q,a.i,-1);account(b.q,b.i,-1);
+   if(available(a.q,b.i)&&available(b.q,a.i)&&penalty(a.q,b.i)+penalty(b.q,a.i)<penalty(a.q,a.i)+penalty(b.q,b.i)){
+    [a.i,b.i]=[b.i,a.i];changes++;
+   }
+   account(a.q,a.i,1);account(b.q,b.i,1);
+  }
+  const improved=plan();
+  if(changes&&validate(improved))return {plan:improved,firstAt,changes,attempt};
+  return {plan:initial,firstAt,changes:0,attempt};
+ }
+}
+if(typeof module!=='undefined')module.exports=matchClasses;

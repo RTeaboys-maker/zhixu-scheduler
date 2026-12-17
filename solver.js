@@ -1,5 +1,5 @@
 'use strict';
-function makeSolver({prepare,audit,period,scoped,category,periods}){
+function makeSolver({prepare,audit,period,scoped,category,periods},matchClasses){
  function solve(tables,rooms,use,ms=5000,progress=()=>{},scope=''){
   if(scope){
    if(tables.length!==1)return {errors:['分时段排课仅支持独立排课']};
@@ -16,15 +16,29 @@ function makeSolver({prepare,audit,period,scoped,category,periods}){
    return result;
   }
   const start=Date.now(), end=start+ms;
+  const total=tables.reduce((n,p)=>n+p.tasks.reduce((s,q)=>s+q.n,0),0);
+  let lastUpdate=-Infinity,peak=0,milestone=0;
+  function report(stage,placed,q,extra={},force=false){
+   peak=Math.max(peak,placed);
+   const now=Date.now();
+   const step=total?Math.floor(placed*5/total):0;
+   if(!force&&now-lastUpdate<150&&step<=milestone)return;
+   milestone=Math.max(step,milestone);
+   lastUpdate=now;
+   progress({stage,placed,peak,total,elapsed:now-start,task:q?{c:q.c,s:q.s,t:q.t}:null,...extra});
+  }
+  report('检查规则',0,null);
   const base=tables.map(p=>({...p,plan:p.plan.filter(x=>x.lock)}));
   const {tasks,counts,errors,choices,check,put,used,actual}=prepare(base,rooms,use);
+  const locked=tasks.reduce((n,q)=>n+counts.get(q),0);
   const jobs=tasks.flatMap(q=>{
+   report('核对可用时段',locked,q);
    const opts=choices(q);
    if(!q.hours)return [{q,left:(q.n-counts.get(q))/q.b,opts,prev:-1}];
    return q.hours.map((n,i)=>{
     const left=n-(actual.get(q)?.[i]||0);
     if(left<0)errors.push(q.name+' 锁定课时超过'+periods[i]+'计划');
-    return {q,left,opts:opts.filter(x=>category(base[q.i],x.d,x.k)===periods[i]),prev:-1};
+    return {q,left,band:i,opts:opts.filter(x=>category(base[q.i],x.d,x.k)===periods[i]),prev:-1};
    });
   }).filter(j=>j.left>0);
   // Imported pair and double-period rules only constrain automatic scheduling.
@@ -82,6 +96,8 @@ function makeSolver({prepare,audit,period,scoped,category,periods}){
   for(const [key,a] of loads)if(a.n>a.set.size)errors.push(key+' 需 '+a.n+' 节，可用 '+a.set.size+' 节');
   for(const j of jobs)if(j.opts.filter(x=>!check(x)).length<j.left)errors.push(j.q.name+' 可用位置不足，请检查锁定、场地或禁排');
   if(errors.length)return {errors};
+  if(Date.now()>=end)return {errors:['时间已到，尚未找到合格方案，可增加时间重试']};
+  report('排课',locked,jobs[0]?.q,{},true);
   // Large, fully populated imported timetables can often be repaired with
   // single-class swaps. No mutation reaches the input or the fallback search.
   function repair(){
@@ -107,6 +123,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods}){
    let steps=0;
    while(Date.now()<limit&&steps++<80){
     const bad=movable.find(x=>!valid(x));
+    report('调整冲突',items.length,bad?.q||movable[0]?.q,{attempt:steps},steps===1);
     const failed=constraints.filter(r=>!satisfied(r,days));
     if(!bad&&!failed.length){
      // Keep daily subject and teacher loads at least as balanced.
@@ -140,8 +157,23 @@ function makeSolver({prepare,audit,period,scoped,category,periods}){
    }
   }
   const repaired=repair();
-  if(repaired)return repaired;
-  let best=null,score=Infinity,nodes=0,deep=0,last=start,blocked='',timeout=false;
+  if(repaired){report('复核通过',total,null,{feasible:true},true);return repaired}
+  if(matchClasses&&tables.length===1&&total>=80&&jobs.length&&Date.now()<end){
+   const p=tables[0],dict=new Map(tasks.map(q=>[q.id,q]));
+   const validate=plan=>{
+    const s=prepare([{...p,plan}],rooms,use);
+    if(s.errors.length||s.missing.length)return false;
+    for(const x of s.items)x.q=dict.get(x.q.id);
+    return constraints.every(r=>satisfied(r,s.used));
+   };
+   const result=matchClasses({table:p,rooms,use,tasks,jobs,constraints,period,deadline:Date.now()+(end-Date.now())*0.7,report,validate});
+   if(result){
+    const {plan,firstAt,changes,attempt}=result;
+    report('复核通过',total,null,{feasible:true,changes,attempt},true);
+    return {best:[{...p,plan}],errors:[],elapsed:Date.now()-start,firstMs:firstAt-start,changes,attempt};
+   }
+  }
+  let best=null,score=Infinity,nodes=0,deep=0,placed=locked,firstMs,blocked='',timeout=false;
   const stack=[];
   function cost(x){
    let v=0;
@@ -161,10 +193,11 @@ function makeSolver({prepare,audit,period,scoped,category,periods}){
    nodes++;
    if(Date.now()>=end){timeout=true;return true}
    if(stack.length>deep)deep=stack.length;
-   if(Date.now()-last>500){last=Date.now();progress({nodes,deep,score})}
+   report(best?'优化':'回溯搜索',placed,stack.at(-1)?.q||jobs[0]?.q,{nodes,feasible:!!best});
    let j=null,options,slack=Infinity;
    for(const z of jobs){
     if(!z.left)continue;
+    if(Date.now()>=end){timeout=true;return true}
     const free=[];
     for(let i=z.prev+1;i<z.opts.length;i++){
      const x=z.opts[i];
@@ -177,7 +210,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods}){
     if(sum<score){
      const out=base.map(p=>({...p,plan:p.plan.slice()}));
      for(const {q,d,k} of stack)out[q.i].plan.push({id:q.id,d,k,lock:false});
-     if(audit(out,rooms,use).ok){best=out;score=sum}
+     if(audit(out,rooms,use).ok){best=out;score=sum;firstMs??=Date.now()-start}
     }
     return true;
    }
@@ -186,9 +219,9 @@ function makeSolver({prepare,audit,period,scoped,category,periods}){
    const prev=j.prev;
    for(const {x,i} of options){
     const extra=cost(x);
-    j.left--;j.prev=i;put(x);stack.push(x);
+    j.left--;j.prev=i;put(x);stack.push(x);placed+=x.q.b;
     const stop=(j.left||!byTask.has(j.q)||byTask.get(j.q).every(rule=>satisfied(rule)))&&dfs(sum+extra);
-    stack.pop();used[x.d].pop();j.prev=prev;j.left++;
+    placed-=x.q.b;stack.pop();used[x.d].pop();j.prev=prev;j.left++;
     if(stop)return true;
    }
    return false;
@@ -197,8 +230,9 @@ function makeSolver({prepare,audit,period,scoped,category,periods}){
    for(const j of jobs)for(let i=j.opts.length-1;i>0;i--){const k=Math.floor(Math.random()*(i+1));[j.opts[i],j.opts[k]]=[j.opts[k],j.opts[i]]}
    if(!dfs(0)||score===0||!jobs.length)break;
   }
-  return {best,score,nodes,elapsed:Date.now()-start,errors:best?[]:[timeout?'时间已到，尚未找到合格方案，可增加时间重试':'当前规则下未找到可行方案',blocked&&'受阻任务：'+blocked].filter(Boolean)};
+  if(best)report('复核通过',total,null,{feasible:true,nodes},true);
+  return {best,score,nodes,firstMs,elapsed:Date.now()-start,errors:best?[]:[timeout?'时间已到，尚未找到合格方案，可增加时间重试':'当前规则下未找到可行方案',blocked&&'受阻任务：'+blocked].filter(Boolean)};
  }
  return solve;
 }
-if(typeof module!=='undefined')module.exports=makeSolver;
+if(typeof module!=='undefined')module.exports=core=>makeSolver(core,require('./matching'));

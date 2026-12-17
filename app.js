@@ -254,7 +254,7 @@ function run(mode){
  if(mode!=='solo'&&ps.length<2)return toast('请先勾选至少两张课表');
  const merge=mode==='merge';
  const chooseScope=mode==='solo'?`<label>排课范围<select id="scope"><option value="">全部时段</option><option value="早自习">只排早读（早自习）</option><option value="正课">只排正课</option><option value="晚自习">只排晚自习</option></select></label><p>单排时保留其他时段、锁定课和跨时段连排。未分类任务沿用实排分布，未排部分默认计入正课。只有一种时段时计入该时段。</p>`:'';
- show(merge?'合并课表':mode==='joint'?'联合排课':'独立排课',`<p>${esc(ps.map(a=>a.name).join('、'))}</p>${chooseScope}${merge?field('总表名称','merged','合并总课表'):field('计算时间上限（秒）','secs',20,'number')}${mode==='solo'?check('unlimited','无限制',false)+'<small>不设计算截止时间，搜索完成后自动停止，可随时取消。</small>'+btn('排课前设置固定课','fixedPanel()','link'):''}${check('consider','考虑指定场地及容量',ps.some(a=>a.use))}<p>${merge?'保留源表和已有时间，校验通过后生成新表。':'重排所选范围内未锁定的课程。复核通过后可选择采用，原表保留上一步备份。'}${ps.length>1?'各表须以相同日期为循环第 1 天。':'仅校验当前表。'}</p>${ps.length>1?check('aligned','已确认各表循环起点一致',false):''}`,()=>{
+ show(merge?'合并课表':mode==='joint'?'联合排课':'独立排课',`<p>${esc(ps.map(a=>a.name).join('、'))}</p>${chooseScope}${merge?field('总表名称','merged','合并总课表'):field('计算时间上限（秒）','secs',20,'number')}${mode==='solo'?check('unlimited','无限制',false)+'<small>不设计算截止时间，搜索完成后自动停止，可随时取消。</small>'+btn('排课前设置固定课','fixedPanel()','link'):''}${check('consider','考虑指定场地及容量',ps.some(a=>a.use))}${merge?'':'<small id="timeEstimate">'+solveEstimate(ps,ps.some(a=>a.use))+'</small>'}<p>${merge?'保留源表和已有时间，校验通过后生成新表。':'重排所选范围内未锁定的课程。复核通过后可选择采用，原表保留上一步备份。'}${ps.length>1?'各表须以相同日期为循环第 1 天。':'仅校验当前表。'}</p>${ps.length>1?check('aligned','已确认各表循环起点一致',false):''}`,()=>{
  if(ps.length>1&&!$('aligned').checked)throw Error('请核对循环起点');
  const use=$('consider').checked;
  if(merge){
@@ -268,22 +268,72 @@ function run(mode){
  return false;
  },merge?'校验并合并':'开始排课');
 }
+const lastSolveTimes=new Map();
+function solveKey(ps,use,scope){return JSON.stringify([ps.map(p=>p.id),use,scope])}
+function solveEstimate(ps,use,scope=''){
+ const prior=lastSolveTimes.get(solveKey(ps,use,scope));
+ if(prior!=null)return '本次打开页面后，同表同范围上次计算用时 '+formatSolveTime(prior)+'。更改课时或规则会影响耗时。';
+ const count=ps.reduce((n,t)=>n+t.tasks.reduce((sum,q)=>sum+q.n,0),0);
+ const single=ps.length===1&&count>=80&&count<=3500&&!ps[0].mutex.length&&ps[0].tasks.every(q=>
+  q.b===1&&E.split(q.c).length===1&&!E.split(q.students).length&&!(use&&q.r));
+ if(single)return '同规模单表参考用时约 1 秒。锁定较多或规则复杂时可能更久。';
+ return '耗时取决于可用时段和规则。建议先限时 20 秒，若未找到方案可延长时限。';
+}
+function formatSolveTime(ms){return ms<10?'不到 0.01 秒':(ms/1000).toFixed(2)+' 秒'}
+function progressLabel(data){
+ const q=data.task;
+ if(!q)return data.stage;
+ const c=/^\d+$/.test(q.c)?q.c+' 班':q.c;
+ const label=[c,q.s,q.t?q.t+'老师':''].filter(Boolean).join(' · ');
+ return (data.stage==='排课'?'正在排':data.stage)+'　'+label;
+}
 function startSolve(ps,use,secs,scope,resume){
  const worker=online?serverWorker():offlineWorker();
- show(secs==='unlimited'?'正在排课 · 无时间限制':'正在排课','<p>'+esc(ps.map(t=>t.name).join('、'))+' · '+esc(scope||'全部时段')+'</p><progress></progress><p id="status">正在检查课时、锁定安排和资源占用…</p>'+(online&&secs==='unlimited'?'<p>服务运行期间可刷新或重新登录继续查看。保存课表或关闭此对话框会取消任务。</p>':''),null);
+ const start=resume?.start||Date.now(),trace=[];
+ let feasible=false;
+ const limit=secs==='unlimited'?'不限时':'上限 '+secs+' 秒';
+ show('正在排课','<p>'+esc(ps.map(t=>t.name).join('、'))+' · '+esc(scope||'全部时段')+'</p>'+
+  '<div class="solve-panel"><div class="row"><strong id="stage" class="grow">检查排课规则</strong><span id="elapsed"></span></div>'+
+  '<progress id="solveProgress" aria-label="当前暂排课时"></progress><div class="row"><b class="grow" id="placed">核对课时与可用位置</b><span id="round"></span></div>'+
+  '<p id="status" role="status">正在检查锁定安排和资源占用…</p><small id="estimate">'+solveEstimate(ps,use,scope)+'</small></div>'+
+  '<small>进度按当前方案的课时统计，回溯时可能减少。全部排入后仍需复核。</small>'+
+  (online?'<p>服务运行期间可刷新或重新登录查看。保存课表或关闭此对话框会取消任务。</p>':''),null);
  modal.querySelector('footer button').textContent='取消计算';
- const stop=()=>{modal.removeEventListener('close',stop);worker.terminate()};
+ const tick=()=>{
+  const elapsed=Math.max(0,Date.now()-start);
+  if($('elapsed'))$('elapsed').textContent='已用 '+(elapsed/1000).toFixed(1)+' 秒 · '+limit;
+  if(feasible&&$('estimate'))$('estimate').textContent='正在比较不同安排的同科分布和教师每日课时。';
+  else if(elapsed>=2000&&$('estimate'))$('estimate').textContent='仍在搜索符合规则的安排，实际耗时取决于冲突和可用位置。';
+ };
+ tick();
+ const timer=setInterval(tick,250);
+ const stop=()=>{clearInterval(timer);modal.removeEventListener('close',stop);worker.terminate()};
  modal.addEventListener('close',stop,{once:true});
- worker.onerror=()=>{stop();report('计算线程出错，请检查浏览器支持或缩小排课范围','计算中断')};
- worker.onmessage=({data:{data,result}})=>{
- if(data){$('status').textContent='已搜索 '+data.nodes+' 个节点 · 最深安排 '+data.deep+' 个课组'+(Number.isFinite(data.score)?' · 已有合格方案，继续优化':'');return}
+ worker.onerror=e=>{stop();report(online&&e?.message?e.message:'计算线程出错，请检查浏览器支持或缩小排课范围','计算中断')};
+ worker.onmessage=({data:{data,result,trace:recent}})=>{
+ if(data){
+  if(recent)trace.splice(0,trace.length,...recent);
+  else if(data.task){trace.push(data);if(trace.length>4)trace.shift()}
+  feasible=!!data.feasible;
+  const bar=$('solveProgress');
+  bar.max=data.total||1;bar.value=data.placed;
+  $('stage').textContent=data.feasible&&data.stage==='优化'?'已找到合格方案，正在优化':data.stage;
+  $('placed').textContent='暂排 '+data.placed+' / '+data.total+' 节'+(data.total?' · '+Math.floor(100*data.placed/data.total)+'%':'');
+  $('round').textContent=data.changes!=null?'已优化 '+data.changes+' 次':data.nodes?'已搜索 '+data.nodes+' 步':data.attempt?'第 '+data.attempt+' 轮':'';
+  $('status').textContent=progressLabel(data);
+  tick();return;
+ }
  stop();
  if(!result.best)return report(result.errors.join('\n'),'未生成合格方案');
  const best=result.best.map(t=>({...t,use,enabled:false}));
  const r=E.audit(scope?[E.scoped(best[0],scope).table]:best,db.rooms,use);
  if(!r.ok)return report([...r.errors,...r.missing].join('\n'));
  const full=scope?E.audit(best,db.rooms,use):r;
- show((scope||'全部时段')+'排课复核通过',`<p>${ps.length} 张课表 · ${use?'已考虑场地':'场地未校验'} · 耗时 ${(result.elapsed/1000).toFixed(2)} 秒</p><div class="card">所选范围课时已排完，硬性冲突 0 项</div>${full.ok?'':'<p class="warning">全表仍有 '+full.errors.length+' 项冲突、'+full.missing.length+' 项待排任务，请到统计与校验查看。</p>'}<p>只替换所选范围内未锁定的安排，需重新启用课表。</p>`,()=>{
+ lastSolveTimes.set(solveKey(ps,use,scope),result.elapsed);
+ const times=result.firstMs==null?'':' · 首次合格用时 '+formatSolveTime(result.firstMs);
+ const history=trace.length?'<details class="solve-history"><summary>查看最近排课进度</summary>'+
+  trace.map(v=>'<div><small>'+(v.elapsed/1000).toFixed(2)+' 秒 · '+v.placed+' / '+v.total+' 节</small>　'+esc(progressLabel(v))+'</div>').join('')+'</details>':'';
+ show((scope||'全部时段')+'排课复核通过',`<p>${ps.length} 张课表 · ${use?'已考虑场地':'场地未校验'}${times} · 计算共 ${formatSolveTime(result.elapsed)}</p><div class="card">所选范围课时已排完，硬性冲突 0 项${result.changes?' · 完成 '+result.changes+' 次均衡调整':''}</div>${history}${full.ok?'':'<p class="warning">全表仍有 '+full.errors.length+' 项冲突、'+full.missing.length+' 项待排任务，请到统计与校验查看。</p>'}<p>只替换所选范围内未锁定的安排，需重新启用课表。</p>`,()=>{
  best.forEach((t,i)=>{t.backup={...ps[i],backup:undefined};db.tables[db.tables.indexOf(ps[i])]=t});
  db.current=best[0].id;page=1;who='';save('合格方案已保存');
  },'采用方案');

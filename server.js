@@ -49,14 +49,15 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
   let first=store.version()?null:token(),loginAttempts=[],busy=false,computing=false;
   let background;
   function cancelJob(){
+    clearTimeout(background?.timer);
     background?.worker?.terminate();
     background=undefined;
   }
   function jobInfo(s){
     if(background&&background.version!==store.version())cancelJob();
     if(!background||s.role!=='admin'||s.name!==background.owner)return;
-    const {id,table,scope,use,start}=background;
-    return {id,table,scope,use,start};
+    const {id,table,ids,seconds,scope,use,start,progress,trace}=background;
+    return {id,table,ids,seconds,scope,use,start,progress,trace};
   }
   const assets=new Map([
     ['/', ['text/html',read('index.html')]],
@@ -225,7 +226,7 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
       cancelJob();return send({});
     }
     if(method==='POST'&&url==='/api/solve'){
-      const {version,ids,use,seconds,scope=''}=await body(req,65536);ensureActive();
+      const {version,ids,use,seconds,scope='',live=false}=await body(req,65536);ensureActive();
       requireThat(version===store.version(),409,'数据已更新，请刷新');
       requireThat(Array.isArray(ids)&&ids.length&&ids.length<=300&&ids.every(i=>typeof i==='string')&&new Set(ids).size===ids.length&&
         typeof use==='boolean'&&(Number.isInteger(seconds)&&seconds>=1&&seconds<=300||ids.length===1&&seconds==='unlimited'),400,'请设置 1 至 300 秒的时限，独立排课也可选无限制');
@@ -236,15 +237,29 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
       const tables=ids.map(i=>state.tables.find(p=>p.id===i));
       requireThat(tables.every(Boolean),400,'所选课表不存在');
       for(const t of tables)delete t.backup;
-      if(seconds==='unlimited'){
-        const worker=solveWorker({tables,rooms:state.rooms,use,seconds,scope});
-        const job=background={worker,id:token(),owner:s.name,version,table:ids[0],scope,use,start:now()};
-        // Keep only placements, never a login key or a decrypted workspace.
+      if(seconds==='unlimited'||live===true){
+        const worker=solveWorker({tables,rooms:state.rooms,use,seconds,scope,live:true});
+        const job=background={worker,id:token(),owner:s.name,version,table:ids[0],ids,seconds,scope,use,start:now(),trace:[]};
+        // Keep only placements and recent progress, never the key or full workspace.
         const finish=result=>{
           if(background!==job||job.result)return;
-          job.result=result;delete job.worker;worker.terminate();
+          clearTimeout(job.timer);delete job.timer;job.result=result;delete job.worker;worker.terminate();
         };
-        worker.once('message',r=>finish({plan:r.best?.[0].plan,elapsed:r.elapsed,errors:r.errors}));
+        if(seconds!=='unlimited')job.timer=setTimeout(()=>finish({errors:['达到计算时限，未覆盖原课表']}),(seconds+3)*1000);
+        worker.on('message',r=>{
+          if(background!==job||job.result)return;
+          if(r.progress){
+            job.progress=r.progress;
+            if(r.progress.task){
+              job.trace.push(r.progress);
+              if(job.trace.length>4)job.trace.shift();
+            }
+            return;
+          }
+          const {elapsed,errors,changes,firstMs}=r;
+          const placements=ids.length===1?{plan:r.best?.[0].plan}:{plans:r.best?.map(p=>p.plan)};
+          finish({...placements,elapsed,errors,changes,firstMs});
+        });
         worker.once('error',()=>finish({errors:['计算失败，未改变原课表']}));
         worker.once('exit',()=>finish({errors:['计算中断，未改变原课表']}));
         return send({job:jobInfo(s)});

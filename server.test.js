@@ -210,3 +210,27 @@ test('服务版页面仅加载授权资源，管理员和只读菜单能正常�
    }
  }
 });
+test('限时联合排课实时回传范围和进度，只允许发起人读取，不自动写入',async t=>{
+ const srv=await launch(':memory:');t.after(srv.close);
+ const a=(await srv.api('/api/setup','POST',{name:'test',password:secret(),ticket:srv.ticket})).session;
+ const viewer={name:'readonly',password:secret()};
+ await srv.api('/api/accounts','POST',viewer,a);
+ const b=(await srv.api('/api/login','POST',viewer)).session;
+ const ids=['am','pm'],opts={version:1,ids,seconds:3,use:false,live:true};
+ const {job}= (await srv.api('/api/solve','POST',opts,a)).value;
+ assert.deepEqual(job.ids,ids);assert.equal(job.seconds,3);
+ assert.equal((await srv.api('/api/solve/status','GET',null,b)).status,404);
+ assert.equal((await srv.api('/api/state','GET',null,b)).value.job,undefined);
+ let status;
+ for(let i=0;i<100&&!status?.result;i++){
+  status=(await srv.api('/api/solve/status','GET',null,a)).value;
+  if(!status.result)await new Promise(r=>setTimeout(r,20));
+ }
+ assert.equal(status.job.progress.feasible,true);
+ assert.equal(status.job.progress.total,30);
+ assert.equal(status.job.progress.placed,30);
+ assert.ok(status.job.trace.some(x=>x.task.s&&x.task.t&&x.task.c));
+ assert.deepEqual(status.result.plans.map(p=>p.length),[9,21]);
+ assert.equal((await srv.api('/api/state','GET',null,a)).value.version,1);
+ assert.equal((await srv.api('/api/solve','DELETE',{job:job.id},a)).status,200);
+});

@@ -149,25 +149,16 @@ function bookTools(E,X,Excel){
  function dayName(p,d){return p.labels?.[d]||(p.days.length===12?(d<7?'大周':'小周')+'一二三四五六日'[d%7]:'第'+(d+1)+'天')}
  function spreadsheet(p,mode,withTeacher=true){
   const w=new Excel.Workbook(),{staff,classes,cells,slots,axis,stats}=index(p);
-  const border={style:'thin',color:{argb:'FF87919F'}};
   function make(name,widths,frozen=2,left=2){
    const raw=name.replace(/[\\/*?:[\]']/g,'_').slice(0,31)||'课表';
    let safe=raw;
    for(let i=2;w.worksheets.some(s=>s.name.toLowerCase()===safe.toLowerCase());i++)safe=raw.slice(0,25)+'_'+i;
-   const sheet=w.addWorksheet(safe,{views:[{state:'frozen',xSplit:left,ySplit:frozen,showGridLines:false}],pageSetup:{orientation:'landscape',paperSize:9,fitToPage:true,fitToWidth:1,fitToHeight:0}});
+   const sheet=w.addWorksheet(safe,left,frozen);
    sheet.columns=widths.map(width=>({width}));
    return sheet;
   }
   function line(s,values,height=24,style=0){
-   const r=s.addRow(values);r.height=height;
-   for(let c=1;c<=values.length;c++){
-    const cell=r.getCell(c);
-    cell.alignment={vertical:'middle',horizontal:'center',wrapText:true};
-    cell.font={name:'微软雅黑',size:style===2?15:10,bold:!!style};
-    cell.border={left:border,right:border,top:border,bottom:border};
-    if(style)cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:style===2?'FFE1EDF8':'FFF0F5FB'}};
-   }
-   return r.number;
+   return s.addRow(values,height,style);
   }
   function group(s,col,start,parts){
    for(let j=0;j<parts.length;){
@@ -220,7 +211,7 @@ function bookTools(E,X,Excel){
     group(s,1,start+2,groups);
    }
    (byClass?classes:staff).forEach((v,i)=>{
-    if(i)all.addRow([]);block(all,v);all.lastRow.addPageBreak();
+    if(i){all.breaks.push(all.rowCount);all.addRow([])}block(all,v);
     const individual=make(byClass?v.replace(/班$/,'')+'班':v,widths);
     individual.pageSetup.fitToHeight=1;block(individual,v);
    });

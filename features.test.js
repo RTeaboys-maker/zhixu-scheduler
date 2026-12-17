@@ -1,5 +1,5 @@
 
-const {test}=require('node:test'),assert=require('node:assert/strict'),X=require('@e965/xlsx'),Excel=require('exceljs'),E=require('./engine');
+const {test}=require('node:test'),assert=require('node:assert/strict'),X=require('@e965/xlsx'),Excel=require('./xlsx-output'),E=require('./engine');
 const B=require('./books')(E,X,Excel);
 function sample(){
  const days=[['07:10-07:40','08:00-08:45','08:55-09:40','19:00-19:45']];

@@ -21,6 +21,31 @@ async function launch(file,now=Date.now){
   };
   return {api,ticket:setupTicket(),close:()=>new Promise(resolve=>server.close(resolve))};
 }
+test('独立排课可不限时，重登后读取结果、取消且不改动原表',async t=>{
+ const srv=await launch(':memory:');t.after(srv.close);
+ const user={name:'test',password:secret()};
+ const a=(await srv.api('/api/setup','POST',{...user,ticket:srv.ticket})).session;
+ const opts={version:1,ids:['am'],scope:'早自习',seconds:'unlimited',use:false};
+ assert.equal((await srv.api('/api/solve','POST',{...opts,ids:['main','am'],scope:''},a)).status,400);
+ const job=(await srv.api('/api/solve','POST',opts,a)).value.job;
+ assert.ok(job.id);
+ assert.equal((await srv.api('/api/solve/status')).status,401);
+ assert.equal((await srv.api('/api/solve','POST',opts,a)).status,429);
+ await srv.api('/api/logout','POST',{},a);
+ const b=(await srv.api('/api/login','POST',user)).session;
+ assert.equal((await srv.api('/api/state','GET',null,b)).value.job.id,job.id);
+ let result;
+ for(let i=0;i<100&&!result;i++){
+  result=(await srv.api('/api/solve/status','GET',null,b)).value.result;
+  if(!result)await new Promise(r=>setTimeout(r,20));
+ }
+ assert.equal(result.plan.length,9);
+ assert.equal((await srv.api('/api/solve','DELETE',{job:job.id},b)).status,200);
+ const running=(await srv.api('/api/solve','POST',{...opts,ids:['main'],scope:''},b)).value.job;
+ assert.equal((await srv.api('/api/solve','DELETE',{job:running.id},b)).status,200);
+ assert.equal((await srv.api('/api/solve/status','GET',null,b)).status,404);
+ assert.equal((await srv.api('/api/state','GET',null,b)).value.version,1);
+});
 test('服务端会话、数据边界和 SQLite 持久化',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'zhixu-test-'));
  const file=path.join(dir,'test.sqlite'),account={name:'admin',password:secret()};

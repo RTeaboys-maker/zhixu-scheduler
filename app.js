@@ -71,7 +71,7 @@ function render(){
  }else if(page===2){
  html=header('任教计划','每班一行，课时按整个循环统计。点击科目下的教师或课时可编辑任务。',btn('下载模板','excelOut("template")')+btn('导入教学计划','importPanel(false)','primary')+btn('批量录入','batch()')+btn('＋ 添加任务','task(-1)','primary'))+planTabs()+(byClassPlan?classPlan():table('班级 科目 教师 已排/计划 连排 场地 来源 操作',p.tasks.map((q,i)=>row(esc(q.c),esc(q.s),esc(q.t),done(q)+' / '+q.n,q.b+' 节',esc(q.r||'—'),esc(q.period||q.source||'本表'),btn('编辑',`task(${i})`,'link')+btn('预排',`manual(${i})`,'link')+btn('移除',`removeTask(${i})`,'link')))));
  }else if(page===3){
- html=header('作息与规则','禁排、合班、连排和指定场地在任教计划中设置。',btn('节次名称','slotNames()')+btn('时段分类','segments()')+btn('教师互斥','mutex()')+btn('编辑周期作息','editTable('+db.tables.indexOf(p)+')','primary'))+platformView()+rulesView()+table('循环日 时段',p.days.map((a,d)=>row('第 '+(d+1)+' 天',esc(a.join('　')))))+`<div class="card">互斥教师　${esc(p.mutex.map(a=>a.join(' / ')).join('、')||'未设置')}</div>`;
+ html=header('作息与规则','禁排、合班、连排和指定场地在任教计划中设置。',btn('添加固定课','fixedPanel()','primary')+btn('节次名称','slotNames()')+btn('时段分类','segments()')+btn('教师互斥','mutex()')+btn('编辑周期作息','editTable('+db.tables.indexOf(p)+')','primary'))+platformView()+rulesView()+table('循环日 时段',p.days.map((a,d)=>row('第 '+(d+1)+' 天',esc(a.join('　')))))+`<div class="card">互斥教师　${esc(p.mutex.map(a=>a.join(' / ')).join('、')||'未设置')}</div>`;
  }else if(page===4){
  html=header('场地管理','场地由全部课表共享。每次排课可单独选择是否考虑场地。',btn('＋ 添加场地','room(-1)','primary'))+table('名称 人数容量 同时班数 适用科目 禁排 状态 操作',db.rooms.map((r,i)=>row(esc(r.name),r.cap,r.limit,esc(r.subjects||'不限'),esc(r.ban||'—'),r.on?'可用':'停用',btn('编辑',`room(${i})`,'link'))));
  }else{
@@ -251,7 +251,7 @@ function run(mode){
  if(mode!=='solo'&&ps.length<2)return toast('请先勾选至少两张课表');
  const merge=mode==='merge';
  const chooseScope=mode==='solo'?`<label>排课范围<select id="scope"><option value="">全部时段</option><option value="早自习">只排早读（早自习）</option><option value="正课">只排正课</option><option value="晚自习">只排晚自习</option></select></label><p>单排时保留其他时段、锁定课和跨时段连排。未分类任务沿用实排分布，未排部分默认计入正课。只有一种时段时计入该时段。</p>`:'';
- show(merge?'合并课表':mode==='joint'?'联合排课':'独立排课',`<p>${esc(ps.map(a=>a.name).join('、'))}</p>${chooseScope}${merge?field('总表名称','merged','合并总课表'):field('计算时间上限（秒）','secs',20,'number')}${check('consider','考虑指定场地及容量',ps.some(a=>a.use))}<p>${merge?'保留源表和已有时间，校验通过后生成新表。':'重排所选范围内未锁定的课程。复核通过后可选择采用，原表保留上一步备份。'}${ps.length>1?'各表须以相同日期为循环第 1 天。':'仅校验当前表。'}</p>${ps.length>1?check('aligned','已确认各表循环起点一致',false):''}`,()=>{
+ show(merge?'合并课表':mode==='joint'?'联合排课':'独立排课',`<p>${esc(ps.map(a=>a.name).join('、'))}</p>${chooseScope}${merge?field('总表名称','merged','合并总课表'):field('计算时间上限（秒）','secs',20,'number')}${mode==='solo'?check('unlimited','无限制',false)+'<small>不设计算截止时间，搜索完成后自动停止，可随时取消。</small>'+btn('排课前设置固定课','fixedPanel()','link'):''}${check('consider','考虑指定场地及容量',ps.some(a=>a.use))}<p>${merge?'保留源表和已有时间，校验通过后生成新表。':'重排所选范围内未锁定的课程。复核通过后可选择采用，原表保留上一步备份。'}${ps.length>1?'各表须以相同日期为循环第 1 天。':'仅校验当前表。'}</p>${ps.length>1?check('aligned','已确认各表循环起点一致',false):''}`,()=>{
  if(ps.length>1&&!$('aligned').checked)throw Error('请核对循环起点');
  const use=$('consider').checked;
  if(merge){
@@ -259,11 +259,17 @@ function run(mode){
  const out=E.merge(ps,db.rooms,use,val('merged'),uid());
  db.tables.push(out);selected.clear();db.current=out.id;page=1;who='';save('已生成总表');return;
  }
- const secs=num('secs'),scope=mode==='solo'?val('scope'):'';
- if(online&&secs>300)throw Error('服务版单次最多 300 秒');
+ const secs=mode==='solo'&&$('unlimited').checked?'unlimited':num('secs'),scope=mode==='solo'?val('scope'):'';
+ if(secs!=='unlimited'&&(!Number.isSafeInteger(secs)||secs<1||online&&secs>300))throw Error(online?'请输入 1 至 300 秒或选择无限制':'请输入正整数秒数');
+ startSolve(ps,use,secs,scope);
+ return false;
+ },merge?'校验并合并':'开始排课');
+}
+function startSolve(ps,use,secs,scope,resume){
  const worker=online?serverWorker():offlineWorker();
- show('正在排课','<progress></progress><p id="status">正在检查课时、锁定安排和资源占用…</p>');
- const stop=()=>worker.terminate();
+ show(secs==='unlimited'?'正在排课 · 无时间限制':'正在排课','<p>'+esc(ps.map(t=>t.name).join('、'))+' · '+esc(scope||'全部时段')+'</p><progress></progress><p id="status">正在检查课时、锁定安排和资源占用…</p>'+(online&&secs==='unlimited'?'<p>服务运行期间可刷新或重新登录继续查看。保存课表或关闭此对话框会取消任务。</p>':''),null);
+ modal.querySelector('footer button').textContent='取消计算';
+ const stop=()=>{modal.removeEventListener('close',stop);worker.terminate()};
  modal.addEventListener('close',stop,{once:true});
  worker.onerror=()=>{stop();report('计算线程出错，请检查浏览器支持或缩小排课范围','计算中断')};
  worker.onmessage=({data:{data,result}})=>{
@@ -279,7 +285,5 @@ function run(mode){
  db.current=best[0].id;page=1;who='';save('合格方案已保存');
  },'采用方案');
  };
- worker.postMessage({ps,rooms:db.rooms,use,secs,scope});
- return false;
- },merge?'校验并合并':'开始排课');
+ worker.postMessage({ps,rooms:db.rooms,use,secs,scope,resume});
 }

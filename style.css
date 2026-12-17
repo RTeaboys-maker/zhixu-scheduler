@@ -29,3 +29,10 @@
 .chief-member{display:inline-flex;align-items:center;gap:8px;padding:4px 10px;background:#e7f4ef;border-radius:6px;color:#115c53;font-weight:600}
 .chief-member small{color:#426c65;font-size:12px;font-weight:400}
 .chief-panel .warning{margin-top:12px}
+.line-lock{padding:2px 4px;border:none;background:transparent;font-weight:600}
+.line-lock span{color:#136b61}
+.line-lock:hover{background:#e1f3ee}
+.fixed-classes{max-height:120px;overflow:auto}
+.fixed-times{max-height:35vh;margin:0}
+.fixed-times label{cursor:pointer;align-items:center;padding:6px}
+.fixed-times label:has(:checked){background:#d9f4e9}

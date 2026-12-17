@@ -47,6 +47,17 @@ function initialState(){
 function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
   const store=storage(file),sessions=new Map();
   let first=store.version()?null:token(),loginAttempts=[],busy=false,computing=false;
+  let background;
+  function cancelJob(){
+    background?.worker?.terminate();
+    background=undefined;
+  }
+  function jobInfo(s){
+    if(background&&background.version!==store.version())cancelJob();
+    if(!background||s.role!=='admin'||s.name!==background.owner)return;
+    const {id,table,scope,use,start}=background;
+    return {id,table,scope,use,start};
+  }
   const assets=new Map([
     ['/', ['text/html',read('index.html')]],
     ['/style.css',['text/css',read('style.css')]],
@@ -82,7 +93,7 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
       }
     });
   });
-  server.on('close',()=>{clearInterval(sweep);for(const id of sessions.keys())drop(id);store.close()});
+  server.on('close',()=>{cancelJob();clearInterval(sweep);for(const id of sessions.keys())drop(id);store.close()});
   async function route(req,res){
     const host='127.0.0.1:'+server.address().port;
     const method=req.method,url=req.url;
@@ -106,7 +117,10 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
       res.writeHead(200,{'Content-Type':type+'; charset=utf-8'});res.end(text);return;
     }
     const active=s&&req.headers['x-session']===s.proof;
-    if(method==='GET'&&url==='/api/status')return send({setup:!!first,authenticated:!!active,pending:!!store.pending()});
+    if(method==='GET'&&url==='/api/status'){
+      const pending=store.pending();
+      return send({setup:!!first,authenticated:!!active,pending:!!pending,repair:pending?.hash.startsWith('repair:')});
+    }
     requireThat(url.startsWith('/api/'),404,'页面不存在');
     if(method==='POST'&&(url==='/api/login'||url==='/api/setup')){
       const input=await body(req,4096);
@@ -129,8 +143,9 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
         let notice='';
         if(!setup&&user.role==='admin'){
           try{
-            if(platform.append(store,user,readImport))notice='已追加平台课表和预排草稿，请在作息与规则中核对。';
-          }catch{notice='平台课表未导入，已保留原表和待导入数据。请检查 Windows 用户及来源文件。'}
+            const saved=platform.append(store,user,readImport);
+            if(saved)notice=typeof saved==='string'?saved:'已追加平台课表和预排草稿，请在作息与规则中核对。';
+          }catch{notice=store.pending()?.hash.startsWith('repair:')?'预排草稿未通过修复校验，已保留原稿。请检查课时、手动锁定和禁排规则。':'平台课表未导入，已保留原表和待导入数据。请检查 Windows 用户及来源文件。'}
         }
         store.log(name,'登录');
         drop(id);
@@ -143,6 +158,11 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
     requireThat(active,401,'登录已失效，请重新登录');
     // Passive status checks must not extend the idle timeout.
     if(method==='GET'&&url==='/api/session')return send({});
+    if(method==='GET'&&url==='/api/solve/status'){
+      const job=jobInfo(s);
+      requireThat(job,404,'计算已取消或课表已更改');
+      return send({job,result:background.result});
+    }
     s.last=now();
     if(method==='POST'&&url==='/api/session')return send({});
     const admin=s.role==='admin';
@@ -152,7 +172,7 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
     }
     if(method==='GET'&&url==='/api/state'){
       const version=store.version(),state=admin?store.read(s.key,version):store.readViewer(s.key,version);
-      return send({version,state,role:s.role,name:s.name,idleMs});
+      return send({version,state,role:s.role,name:s.name,idleMs,job:jobInfo(s)});
     }
     if(method==='POST'&&url==='/api/password'){
       const input=await body(req,4096);checkPassword(input.password);
@@ -193,19 +213,39 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
       requireThat(next,400,'该版本不存在');
       try{validate(next,E)}catch{requireThat(false,422,'数据格式不正确，或启用课表存在冲突、缺排')}
       requireThat(store.save(s.name,s.key,version,next,restoring?'恢复版本 '+target:'保存课表'),409,'数据已更新，请刷新');
+      cancelJob();
       return send({version:version+1});
+    }
+    if(method==='DELETE'&&url==='/api/solve'){
+      const {job}=await body(req,4096);ensureActive();
+      requireThat(typeof job==='string'&&jobInfo(s)?.id===job,404,'任务已结束');
+      cancelJob();return send({});
     }
     if(method==='POST'&&url==='/api/solve'){
       const {version,ids,use,seconds,scope=''}=await body(req,65536);ensureActive();
       requireThat(version===store.version(),409,'数据已更新，请刷新');
       requireThat(Array.isArray(ids)&&ids.length&&ids.length<=300&&ids.every(i=>typeof i==='string')&&new Set(ids).size===ids.length&&
-        typeof use==='boolean'&&Number.isInteger(seconds)&&seconds>=1&&seconds<=300,400,'请选择课表并设置 1 至 300 秒的计算时限');
-      requireThat(!computing,429,'已有排课任务在运行');
+        typeof use==='boolean'&&(Number.isInteger(seconds)&&seconds>=1&&seconds<=300||ids.length===1&&seconds==='unlimited'),400,'请设置 1 至 300 秒的时限，独立排课也可选无限制');
+      jobInfo(s);
+      requireThat(!computing&&!background,429,'已有排课任务，请刷新查看进度');
       requireThat(scope===''||ids.length===1&&E.periods.includes(scope),400,'独立排课时段无效');
       const state=store.read(s.key,version);
       const tables=ids.map(i=>state.tables.find(p=>p.id===i));
       requireThat(tables.every(Boolean),400,'所选课表不存在');
       for(const t of tables)delete t.backup;
+      if(seconds==='unlimited'){
+        const worker=solveWorker({tables,rooms:state.rooms,use,seconds,scope});
+        const job=background={worker,id:token(),owner:s.name,version,table:ids[0],scope,use,start:now()};
+        // Keep only placements, never a login key or a decrypted workspace.
+        const finish=result=>{
+          if(background!==job||job.result)return;
+          job.result=result;delete job.worker;worker.terminate();
+        };
+        worker.once('message',r=>finish({plan:r.best?.[0].plan,elapsed:r.elapsed,errors:r.errors}));
+        worker.once('error',()=>finish({errors:['计算失败，未改变原课表']}));
+        worker.once('exit',()=>finish({errors:['计算中断，未改变原课表']}));
+        return send({job:jobInfo(s)});
+      }
       computing=true;
       try{
         const answer=await calculate(res,{tables,rooms:state.rooms,use,seconds,scope});
@@ -217,9 +257,12 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
   }
   return {server,setupTicket:()=>first};
 }
+function solveWorker(workerData){
+  return new Worker(path.join(__dirname,'solve-worker.js'),{workerData,resourceLimits:{maxOldGenerationSizeMb:256}});
+}
 function calculate(res,workerData){
   return new Promise((resolve,reject)=>{
-    const w=new Worker(path.join(__dirname,'solve-worker.js'),{workerData,resourceLimits:{maxOldGenerationSizeMb:256}});
+    const w=solveWorker(workerData);
     const timer=setTimeout(()=>finish({errors:['达到计算时限，未覆盖原课表']}),(workerData.seconds+3)*1000);
     const abort=()=>finish({errors:['已取消']});
     function finish(v,error){

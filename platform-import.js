@@ -111,6 +111,18 @@ function append(store,user,read=unpack){
  const pending=store.pending();
  if(!pending)return;
  const version=store.version(),state=store.read(user.key,version);
+ if(pending.hash.startsWith('repair:')){
+  const [,original]=read(pending.payload,pending.hash.slice(7));
+  const index=state.tables.findIndex(p=>p.id===original.id);
+  const current=state.tables[index];
+  const {next,moved}=require('./draft-repair')(current,original,state.rooms);
+  next.backup={...current,backup:undefined};
+  state.tables[index]=next;
+  validate(state,E);
+  check(Buffer.byteLength(JSON.stringify(state))<12*1024*1024);
+  check(store.save(user.name,user.key,version,state,'修复预排草稿冲突',pending.hash));
+  return '已校验预排草稿，调整 '+moved+' 节，硬性冲突 0 项。原稿可通过「还原上一步」查看。';
+ }
  const tables=read(pending.payload,pending.hash);
  check(!state.tables.some(p=>tables.some(t=>t.id===p.id)));
  state.tables.push(...tables);state.current=tables[0].id;

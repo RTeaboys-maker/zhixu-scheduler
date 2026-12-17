@@ -292,6 +292,68 @@ function engine(){
   if(!after.ok)throw Error('合并后连排或时段不兼容，请对齐作息');
   return out;
  }
+ function fixActivities(p,rooms,classes,times,subject,withChief,displace,uid){
+  if(!classes.length||!times.length||!subject)throw Error('请填写课程名称、选择班级和固定时段');
+  const next={...p,tasks:p.tasks.slice(),plan:p.plan.slice()},removed=new Set(),moves=new Set(),insert=[];
+  let added=0;
+  const tasks=new Map(p.tasks.map(q=>[q.id,q]));
+  const selected=x=>times.some(([d,k])=>d===x.d&&k===x.k);
+  for(const c of classes){
+   const label=c+' · '+subject;
+   const list=p.tasks.filter(q=>q.s===subject&&split(q.c).includes(c));
+   if(list.some(q=>q.c!==c||q.b!==1))throw Error(label+' 为合班或连排任务，请在固定课程矩阵中操作');
+   if(!list.length){
+    const t=withChief?p.teachers?.[c]?.trim():'';
+    if(withChief&&!t)throw Error(c+' 尚未填写班主任');
+    const q={id:uid(),s:subject,c,t,activity:!t,n:times.length,b:1,source:'固定课'};
+    next.tasks.push(q);list.push(q);added+=q.n;
+   }
+   const pool=list.map(q=>{
+    const assigned=p.plan.filter(x=>x.id===q.id);
+    return {q,left:q.n-assigned.length,free:assigned.filter(x=>!x.lock&&!selected(x))};
+   });
+   for(const [d,k] of times){
+    const hits=p.plan.filter(x=>{
+     const q=tasks.get(x.id);
+     return x.d===d&&x.k<=k&&k<x.k+q.b&&split(q.c).includes(c);
+    });
+    const same=hits.find(x=>tasks.get(x.id).s===subject);
+    const where=c+' 第'+(d+1)+'天第'+(k+1)+'节';
+    for(const x of hits){
+     if(x===same)continue;
+     if(x.lock)throw Error(where+' 已锁定其他课程，请先解锁');
+     if(!displace)throw Error(where+' 已有课程，请改选空位或允许撤回占位课');
+     removed.add(x);
+    }
+    let id=same?.id;
+    if(same)moves.add(same);
+    else{
+     const eligible=pool.filter(a=>!restricted(p,a.q,d,k));
+     if(!eligible.length)throw Error(where+' 不符合时段或禁排规则');
+     let target=eligible.find(a=>a.left>0)||eligible.find(a=>a.free.length);
+     // Only extend activities created here. Imported teaching hours stay fixed.
+     if(!target&&list.length===1&&list[0].source==='固定课'){
+      target=eligible[0];
+      const index=next.tasks.findIndex(q=>q.id===target.q.id);
+      next.tasks[index]={...next.tasks[index],n:next.tasks[index].n+1};
+      target.left++;added++;
+     }
+     if(!target)throw Error(label+' 没有可用课时，请先调整任教计划或解锁同名课程');
+     id=target.q.id;
+     if(target.left>0)target.left--;else moves.add(target.free.pop());
+    }
+    insert.push({id,d,k,lock:true});
+   }
+  }
+  next.plan=next.plan.filter(x=>!removed.has(x)&&!moves.has(x));
+  const state=prepare([next],rooms,p.use),dict=new Map(state.tasks.map(q=>[q.id,q]));
+  for(const x of insert){
+   const entry={...x,q:dict.get(x.id)},why=state.check(entry);
+   if(why)throw Error(entry.q.c+' · '+subject+' '+why);
+   state.put(entry);next.plan.push(x);
+  }
+  return {next,added,removed:removed.size,moved:[...moves].filter(x=>!selected(x)).length};
+ }
  function swapper(p,rooms,index){
   const {items,check,put,used}=prepare([p],rooms,p.use);
   const a=items[index];
@@ -308,6 +370,6 @@ function engine(){
    return other;
   };
  }
- return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,matches,restricted,swapper};
+ return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,matches,restricted,swapper,fixActivities};
 }
 if(typeof module!=='undefined'){const core=engine();module.exports={...core,solve:require('./solver')(core)}}

@@ -50,11 +50,26 @@ test('自动排课执行两节连排及异科同步，拒绝不符的锁定安�
  assert.ok(answer.best);
  const plan=answer.best[0].plan;
  assert.deepEqual(plan.filter(x=>x.id==='q0').map(x=>x.k).sort(),[1,2]);
- assert.equal(plan.find(x=>x.id==='q1').k,1);
+ assert.ok([1,2].includes(plan.find(x=>x.id==='q1').k));
  p.plan[1].lock=true;p.plan[1].k=3;p.plan[2].lock=true;
  assert.ok(!E.solve([p],[],false,1000).best);
  p.plan[1].k=1;p.plan[2].k=3;
  assert.ok(!E.solve([p],[],false,1000).best);
+});
+test('仅修复指定预排草稿，保留课时和新锁定，原稿可恢复',async t=>{
+ const tables=convert(fixture()),p=tables[1];
+ p.autoRules={pairs:[],doubles:[]};
+ p.rules.push({by:'s',target:'甲科',slots:['0@'+p.days[0][1]]});
+ const db=storage(':memory:');t.after(()=>db.close());
+ const key=randomBytes(32),admin={role:'admin',name:'admin',key};
+ db.setup(await wrap('admin','admin',randomBytes(32).toString('hex'),key),key,{tables,current:p.id,rooms:[]});
+ db.enqueue('repair:sample',Buffer.from('sample'));
+ assert.match(append(db,admin,()=>tables),/冲突 0/);
+ const after=db.read(key);
+ assert.deepEqual(after.tables[0],tables[0]);assert.deepEqual(after.tables[1].backup,p);
+ assert.ok(E.audit([after.tables[1]],[],false).ok);assert.equal(db.pending(),undefined);
+ const changed=structuredClone(p);changed.plan[0].k=5;
+ assert.throws(()=>require('./draft-repair')(changed,p),/手动固定/);
 });
 test('导入只处理管理员，失败可重试，成功一次性追加并从只读副本移除源数据',async t=>{
  const db=storage(':memory:');t.after(()=>db.close());

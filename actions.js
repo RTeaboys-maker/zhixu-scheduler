@@ -5,6 +5,8 @@ const actions={
   excelOut,batch,task,manual,removeTask,segments,mutex,room,extend,toggle,withdraw,clearFree,
   undo,inspectRule,unlockAt,saveRules,csv,slotNames,planCell,chief,
   markChiefRow,clearChiefSlots,
+  lockLine,fixedPanel,
+  fixedClasses(select){modal.querySelectorAll('[name="fixedClass"]').forEach(el=>el.checked=select)},
   editChiefs(){byClassPlan=true;go(2)},
   planMode(mode){byClassPlan=mode;render()},
   switchView(index){view=index;who='';go(1)},
@@ -26,6 +28,7 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('change',e=>{
   const el=e.target;
+  if(el.id==='unlimited')$('secs').disabled=el.checked;
   if(el.dataset.tableIndex!==undefined)choose(Number(el.dataset.tableIndex),el.checked);
   if(el.dataset.change==='table')openTable(el.selectedIndex,page);
   if(el.dataset.change==='who'){who=el.value;go(1)}

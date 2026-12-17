@@ -58,7 +58,51 @@ function slotNames(){
    const next={...p,slotNames};Books.index(next);change(next,'节次名称已保存');
   });
 }
+function fixedPanel(){
+ const {classes,slots,axis}=Books.index(p);
+ if(!classes.length)return toast('请先在任教计划中添加班级');
+ const subjects=unique(['班会','收心会','观影',...p.tasks.map(q=>q.s)]);
+ const names=subjects.map(s=>'<option value="'+esc(s)+'"></option>').join('');
+ const checks=classes.map((c,i)=>'<label class="row"><input name="fixedClass" type="checkbox" value="'+i+'" checked>'+esc(c)+'</label>').join('');
+ const matrix=axis.map(a=>'<tr><th>'+esc(a.label)+'</th>'+slots.map((day,d)=>{
+  const x=day.find(x=>x.key===a.key);
+  return x?'<td><label title="'+x.time+'"><input name="fixedSlot" type="checkbox" value="'+d+','+x.k+'"></label></td>':'<td>—</td>';
+ }).join('')+'</tr>').join('');
+ show('排课前设置固定课',`<div class="fields"><label>课程名称<input id="activityName" list="activityNames" maxlength="300" required placeholder="选择或自定义课程"><datalist id="activityNames">${names}</datalist></label>
+ <label>新建课程的教师<select id="activityTeacher"><option>无教师活动</option><option>各班班主任</option></select></label></div>
+ <p>优先使用任教计划中的同名课程及教师。没有对应任务时按所选节数新建课程。已排满时可移动同名未锁定课，锁定课保持不动。通过本窗口新建的固定课可追加节次。</p>
+ <div class="row"><b class="grow">适用班级</b>${btn('全选','fixedClasses(true)','link')}${btn('清空','fixedClasses(false)','link')}</div>
+ <div class="row fixed-classes">${checks}</div>
+ <b>固定时段（可多选）</b><section class="fixed-times"><table class="rules"><thead><tr><th>节次</th>${slots.map((_,d)=>'<th>第'+(d+1)+'天</th>').join('')}</tr></thead><tbody>${matrix}</tbody></table></section>
+ ${check('displace','允许将占位的未锁定课程撤回待排区',false)}`,()=>{
+  const cs=[...modal.querySelectorAll('[name="fixedClass"]:checked')].map(el=>classes[+el.value]);
+  const times=[...modal.querySelectorAll('[name="fixedSlot"]:checked')].map(el=>el.value.split(',').map(Number));
+  const {next,added,removed,moved}=E.fixActivities(p,db.rooms,cs,times,val('activityName'),$('activityTeacher').selectedIndex===1,$('displace').checked,uid);
+  if(!confirm('固定 '+cs.length*times.length+' 节「'+val('activityName')+'」，其中新增 '+added+' 节，移动 '+moved+' 节，另撤回 '+removed+' 项占位课。确定保存？'))return false;
+  change(next,'已固定所选课程');
+ },'检查并固定');
+}
 let gridData,paint,chosen,focusSide='right';
+function lockLine(axis,index,k){
+ if(readonly)return;
+ const a=gridData,row=axis==='row';
+ const label=view===4?(row?Books.dayName(p,index)+' · '+a.slots[index][k].label:a.classes[index]):
+  who+' · '+(row?a.axis[index].label:Books.dayName(p,index));
+ const indexes=new Set(a.entries.filter(x=>{
+  if(view===4)return row?x.d===index&&x.k===k:x.cs.includes(a.classes[index]);
+  const visible=[x.cs,[x.q.t],[x.q.r],E.split(x.q.students)][view].includes(who);
+  return visible&&(row?a.slots[x.d][x.k].key===a.axis[index].key:x.d===index);
+ }).map(x=>x.i));
+ if(!indexes.size)return toast('这一'+(row?'行':'列')+'没有已排课程');
+ const locked=[...indexes].filter(i=>p.plan[i].lock).length;
+ show((row?'整行':'整列')+'锁定设置',`<h3>${esc(label)}</h3><p>共 ${indexes.size} 项安排，已锁定 ${locked} 项。空格不受影响，合班及连排课程会整体处理。</p><label>操作<select id="lockOp">${options(['锁定','解除锁定'],locked===indexes.size?'解除锁定':'锁定')}</select></label>`,()=>{
+  const lock=val('lockOp')==='锁定';
+  const count=lock?indexes.size-locked:locked;
+  if(!count)return toast('锁定状态没有变化');
+  const plan=p.plan.map((x,i)=>indexes.has(i)?{...x,lock}:x);
+  change({...p,plan},'已'+(lock?'锁定':'解除锁定')+count+' 项安排');
+ },'确认');
+}
 function grid(){
  const a=gridData=Books.index(p);
  const group=q=>[E.split(q.c),[q.t],[q.r],E.split(q.students)][view];
@@ -80,19 +124,20 @@ function grid(){
   const status=!why?['blue',x?'可以直接调换':'可移入空位']:[/冲突|互斥|超限/.test(why)?'green':'',why];
   cache.set(key,status);return status;
  };
- let html=`<div class="row"><div class="tabs">${tabs}</div>${view===4?'':`<select data-change="who">${options(list,who)}</select>`}<span class="grow"></span>${readonly?'':chosen?btn('取消选中','go(1)')+btn(p.plan[picked].lock?'解锁':'锁定','toggle()')+btn('撤回','withdraw()'):btn('手工预排','go(2)')+btn('清空未锁定','clearFree()')+btn('还原上一步','undo()')}</div>`;
- html+=`<div class="legend row"><span class="red">选中</span><span class="blue">可直接调换</span><span class="green">有冲突</span><span class="yellow">该教师其他课</span><span>不可排课</span><small>悬停看教师课表，单击固定，点蓝格调课。按 Esc 取消，F 切换浮窗位置。</small></div>`;
+ let html=`<div class="row"><div class="tabs">${tabs}</div>${view===4?'':`<select data-change="who">${options(list,who)}</select>`}<span class="grow"></span>${readonly?'':chosen?btn('取消选中','go(1)')+btn(p.plan[picked].lock?'解锁':'锁定','toggle()')+btn('撤回','withdraw()'):btn('添加固定课','fixedPanel()')+btn('手工预排','go(2)')+btn('清空未锁定','clearFree()')+btn('还原上一步','undo()')}</div>`;
+ html+=`<div class="legend row"><span class="red">选中</span><span class="blue">可直接调换</span><span class="green">有冲突</span><span class="yellow">该教师其他课</span><span>不可排课</span><small>点击行列标题批量锁定或解锁。悬停看教师课表，点蓝格调课。按 Esc 取消，F 切换浮窗位置。</small></div>`;
  if(view!==4&&!who||!a.classes.length)return html+'<div class="card">暂无数据，请先在任教计划中设置。</div>';
  const button=(x,d,k,c='')=>{
   const [color,why]=paint(x,d,k,c),q=x?.q;
   return `<button data-i="${x?.i??-1}" data-d="${d}" data-k="${k}" data-color="${color}" class="period ${color}" title="${esc(why)}">${x?(x.lock?'🔒 ':'')+esc(q.s)+`<small>${esc(view===0||view===4?q.t:q.c)}${q.r&&view!==2?' · '+esc(q.r):''}</small>`:'＋'}</button>`;
  };
- const title=space=>`<th>${esc(space)}</th>`;
+ const heading=(label,axis,i,k=-1)=>readonly?esc(label):`<button class="line-lock" data-action="lockLine('${axis}',${i},${k})" title="整${axis==='row'?'行':'列'}锁定或解除锁定">${esc(label)} <span>⌄</span></button>`;
+ const title=(space,i)=>`<th>${heading(space,'column',i)}</th>`;
  html+='<section id="board"><table class="board">';
  if(view===4){
   html+='<thead><tr><th>循环日</th><th>节次</th>'+a.classes.map(title).join('')+'</tr></thead><tbody>';
   a.slots.forEach((slots,d)=>slots.forEach(({k,label,time})=>{
-   html+=`<tr>${k?'':`<th rowspan="${slots.length}">${esc(Books.dayName(p,d))}</th>`}<th title="${time}">${esc(label)}</th>`;
+   html+=`<tr>${k?'':`<th rowspan="${slots.length}">${esc(Books.dayName(p,d))}</th>`}<th title="${time}">${heading(label,'row',d,k)}</th>`;
    for(const c of a.classes){
     const arr=a.cells[d][k].filter(x=>x.cs.includes(c));
     html+='<td>'+(arr.length?arr.map(x=>button(x,d,k,c)).join(''):button(null,d,k,c))+'</td>';
@@ -100,9 +145,9 @@ function grid(){
    html+='</tr>';
   }));
  }else{
-  html+=`<thead><tr>${title(who)}${a.slots.map((_,d)=>title(Books.dayName(p,d))).join('')}</tr></thead><tbody>`;
-  for(const {label,time} of a.axis){
-   html+=`<tr><th>${esc(label)}<small>${time}</small></th>`;
+  html+=`<thead><tr><th>${esc(who)}</th>${a.slots.map((_,d)=>title(Books.dayName(p,d),d)).join('')}</tr></thead><tbody>`;
+  for(const [i,{label,time}] of a.axis.entries()){
+   html+=`<tr><th>${heading(label,'row',i)}<small>${time}</small></th>`;
    a.slots.forEach((day,d)=>{
     const k=day.findIndex(x=>x.label===label),arr=a.cells[d][k]?.filter(x=>group(x.q).includes(who));
     html+='<td>'+(k<0?'—':arr.length?arr.map(x=>button(x,d,k)).join(''):button(null,d,k,view===0?who:''))+'</td>';

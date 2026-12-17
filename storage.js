@@ -127,7 +127,7 @@ function storage(file){
     read(key,v=version()){
       const row=sql('SELECT payload FROM revisions WHERE version=?').get(v);
       if(!row)return null;
-      return E.upgradeChiefs(JSON.parse(unseal(key,'zhixu:v1:'+v,row.payload).toString()));
+      return E.upgradeReading(E.upgradeChiefs(JSON.parse(unseal(key,'zhixu:v1:'+v,row.payload).toString())));
     },
     readViewer(key,v){
       const row=sql('SELECT payload FROM viewer_copy WHERE version=?').get(v);

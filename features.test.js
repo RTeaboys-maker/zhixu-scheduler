@@ -162,6 +162,17 @@ const run=code=>vm.runInContext(code,context,{displayErrors:false});
 for(const [,code] of fs.readFileSync('排课工作台.html','utf8').matchAll(/<script>([\s\S]*?)<\/script>/g))run(code);
 
 for(let n=0;n<6;n++){run('go('+n+')');assert.ok(ui.main.innerHTML.length>200)}
+run('go(3);actions.readingPanel()');
+assert.match(ui.main.innerHTML,/早读日期/);
+assert.match(ui.modal.innerHTML,/无早读时段/);
+run('openTable(1,3);p.readingDays=[0,1,3];actions.readingPanel()');
+assert.equal((ui.modal.innerHTML.match(/name="readingDate"[^>]*checked/g)||[]).length,3);
+run('go(5)');assert.match(ui.main.innerHTML,/已排齐 0 \/ 3 个班/);
+assert.match(ui.main.innerHTML,/第 3、5 天不排早读/);
+run('delete p.readingDays;openTable(0,1)');
+const review=run(`arrangementSummary({days:[['08:00-08:45','09:00-09:45','18:00-18:45','19:00-19:45','20:00-20:45']],
+ tasks:[{id:'a',s:'示例',c:'01',b:1,t:'甲',n:5}],plan:[0,1,2,3,4].map(k=>({d:0,k,id:'a'}))})`);
+assert.match(review,/正课共 1 组，已连排 1 组/);assert.match(review,/晚自习同科连排 1 对，另有 1 节未配对/);
 run('go(2)');assert.match(ui.main.innerHTML,/classplan/);
 assert.match(ui.main.innerHTML,/教师姓名<\/th><th>早自习<\/th><th>正课<\/th><th>晚自习/);
 assert.equal((ui.main.innerHTML.match(/data-action="chief\(/g)||[]).length,3);
@@ -244,6 +255,10 @@ test('分时段计划独立于实排位置，排课保留锁定并按时段分�
  p.tasks=[{...p.tasks[0],n:3,hours:[1,1,1]}];p.plan=[{id:'q0',d:0,k:2,lock:true}];
  const db={current:'a',tables:[Object.assign(p,{id:'a',type:'行政班'})],rooms:[]};
  require('./validation')(db,E);
+ for(const dates of [[0,0],[1],[-1],['0']]){
+  p.readingDays=dates;assert.throws(()=>require('./validation')(db,E),/早读日期/);
+ }
+ p.readingDays=[0];require('./validation')(db,E);delete p.readingDays;
  const result=E.solve([p],[],false,1000);
  assert.ok(result.best);
  assert.deepEqual(result.best[0].plan.map(x=>x.k).sort(),[0,2,3]);

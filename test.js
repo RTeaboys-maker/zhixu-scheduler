@@ -82,3 +82,108 @@ test('进度按课时而非课组统计，回溯计算只上报当前范围',()=
  assert.ok(answer.best);assert.ok(trace.every(v=>v.total===2));
  assert.equal(trace.at(-1).placed,2);assert.ok(trace.at(-1).feasible);
 });
+
+function calendar(){
+ const classes=Array.from({length:19},(_,i)=>String(i+1)),platform={sourceId:'example'};
+ const p={id:'master',name:'示例',classes,platform,mutex:[],days:Array.from({length:12},()=>['07:00-07:40','08:00-08:45']),tasks:[],plan:[]};
+ for(const c of classes){
+  p.tasks.push({id:c,c,s:'阅读',t:'教师'+c,b:1,n:12});
+  for(let d=0;d<12;d++)p.plan.push({id:c,d,k:d===6?1:0,lock:false});
+ }
+ const draft=structuredClone(p);
+ draft.id+='_pre';
+ for(const q of draft.tasks)q.hours=[11,1,0];
+ draft.plan[0].d=6;
+ E.upgradeReading({tables:[p,draft]});
+ return {p,draft};
+}
+test('正式表与预排共用早读日期，12 天第 7 天休息，19 班逐日排齐 209 节',()=>{
+ const {p,draft}=calendar(),days=[0,1,2,3,4,5,7,8,9,10,11];
+ assert.deepEqual(p.readingDays,days);assert.deepEqual(draft.readingDays,days);
+ assert.equal(E.boardStatus(draft,[]).empty(6,0),'当日不排早读');
+ assert.equal(E.boardStatus(draft,[]).empty(6,1),'');
+ const bad=E.audit([draft],[],false);
+ assert.match(bad.errors.join(),/当日不排早读/);assert.match(bad.missing.join(),/1 班缺早读：第 1 天/);
+ const before=structuredClone(draft);
+ for(const scope of ['','早自习']){
+  const r=E.solve([draft],[],false,2000,undefined,scope);
+  assert.ok(r.best,r.errors.join());
+  const [out]=r.best;
+  assert.ok(E.audit([out],[],false).ok);
+  assert.equal(out.plan.filter(x=>x.k===0).length,209);
+  for(const c of out.classes)assert.deepEqual(out.plan.filter(x=>x.id===c&&x.k===0).map(x=>x.d).sort((a,b)=>a-b),days);
+  if(scope)assert.deepEqual(out.plan.filter(x=>x.k===1),draft.plan.filter(x=>x.k===1));
+ }
+ assert.deepEqual(draft,before);
+ const [master]=E.solve([p],[],false,2000).best;
+ assert.deepEqual(master.tasks,p.tasks);assert.ok(E.audit([master],[],false).ok);
+ draft.readingDays=[];E.upgradeReading({tables:[p,draft]});
+ assert.deepEqual(draft.readingDays,[]);
+});
+test('不移动休息日锁定早读，计划缺额按班提示，单排正课保留早读原位',()=>{
+ const {draft}=calendar();
+ draft.plan[0].lock=true;
+ assert.match(E.solve([draft],[],false,1000).errors.join(),/当日不排早读/);
+ draft.tasks[0].hours=[10,2,0];
+ assert.match(E.solve([draft],[],false,1000).errors.join(),/1 班需早读 11 节，任教计划为 10 节/);
+ draft.tasks[0].hours=[11,1,0];
+ const [next]=E.solve([draft],[],false,1000,undefined,'正课').best;
+ assert.deepEqual(next.plan.filter(x=>x.k===0),draft.plan.filter(x=>x.k===0));
+ assert.equal(E.audit([next],[],false).ok,false);
+ draft.plan.push({id:'unknown',d:13,k:0});
+ assert.match(E.audit([draft],[],false).errors.join(),/无对应任务/);
+});
+test('同一天有多个早读时段时不重复占用，合班早读计入各班',()=>{
+ const p=one();
+ p.days=Array.from({length:2},()=>['06:30-07:00','07:00-07:40']);
+ p.readingDays=[0,1];p.tasks[0].n=2;p.tasks[0].c='A+B';
+ p.plan.push({id:'A',d:0,k:1});
+ assert.match(E.audit([p],[],false).errors.join(),/同班只能排一节早读/);
+ const [next]=E.solve([p],[],false,1000).best;
+ assert.deepEqual(E.readingReport(next).map(v=>v.days),[[0,1],[0,1]]);
+});
+test('只排早读也核对仅有正课、未单独登记班名的班级',()=>{
+ const p=one('A','07:00-07:40');
+ p.readingDays=[0];p.days[0].push('08:00-08:45');
+ p.tasks.push({...one('B').tasks[0],period:'正课'});
+ const result=E.solve([p],[],false,1000,undefined,'早自习');
+ assert.ok(!result.best);assert.match(result.errors.join(),/B 班需早读 1 节，任教计划为 0 节/);
+});
+test('晚自习按晚一晚二、晚三晚四配对，保留奇数单节和其他时段',()=>{
+ const p={name:'示例',mutex:[],days:Array.from({length:6},()=>['09:00-09:45','18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']),tasks:[],plan:[]};
+ for(const c of ['1','2','3','4']){
+  for(const [s,n] of [['甲',8],['乙',8],['丙',5],['丁',3]])p.tasks.push({id:c+s,c,s,t:c+s,b:1,n,period:'晚自习'});
+  p.tasks.push({id:c,c,s:'正课',t:c,b:1,n:1,period:'正课'});
+  p.plan.push({id:c,d:0,k:0,lock:true});
+ }
+ for(const scope of ['','晚自习']){
+  const r=E.solve([p],[],false,2000,undefined,scope);
+  assert.ok(r.best,r.errors.join());assert.ok(E.audit(r.best,[],false).ok);
+  const {plan}=r.best[0];
+  for(const lock of p.plan)assert.deepEqual(plan.find(x=>x.id===lock.id),lock);
+  for(const c of ['1','2','3','4']){
+   let pairs=0;
+   for(let d=0;d<6;d++){
+    const row=plan.filter(x=>x.id.startsWith(c)&&x.d===d&&x.k>0).sort((a,b)=>a.k-b.k);
+    assert.equal(row.length,4);
+    for(const k of [0,2])if(row[k].id===row[k+1].id)pairs++;
+   }
+   assert.equal(pairs,11);
+  }
+ }
+});
+test('正课优先同半日连排，午休两侧不算连排，禁排和锁定优先',()=>{
+ const p=one();
+ p.days=[['08:00-08:45','09:00-09:45','14:00-14:45','15:00-15:45']];
+ p.tasks[0].n=2;p.plan[0].k=1;
+ p.tasks.push({...p.tasks[0],id:'B',s:'数学',t:'王'});
+ const check=expected=>{
+  const [next]=E.solve([p],[],false,1000).best;
+  assert.ok(E.audit([next],[],false).ok);
+  assert.deepEqual(next.plan.find(x=>x.lock),p.plan[0]);
+  assert.deepEqual(next.plan.filter(x=>x.id==='A').map(x=>x.k).sort(),expected);
+ };
+ check([0,1]);
+ p.tasks[0].ban='1@08:00-08:45,1@15:00-15:45';
+ check([1,2]);
+});

@@ -210,6 +210,57 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&picked>=0)go(1);
  if(e.key.toLowerCase()==='f')$('floaters').className=focusSide=focusSide==='right'?'left':'right';
 });
+function readingPanel(){
+ const selected=new Set(p.readingDays||[]);
+ const rows=p.days.map((day,d)=>{
+  const slot=day.findIndex((_,k)=>E.period(p,d,k)==='早读');
+  return '<label class="row"><input name="readingDate" type="checkbox" value="'+d+'" '+(selected.has(d)?'checked ':'')+(slot<0?'disabled':'')+'>第 '+(d+1)+' 天 · '+(slot<0?'无早读时段':day[slot])+'</label>';
+ });
+ show('早读日期','<p>选中的日期要求每班安排一节早读，其他日期不安排早读。全部取消勾选则仅按任教计划排课。修改日期不会增加课时或移动已排课程。</p><div class="fields">'+rows.join('')+'</div>',()=>{
+  const readingDays=[...modal.querySelectorAll('[name="readingDate"]:checked')].map(el=>Number(el.value));
+  const next={...p,readingDays};
+  const mismatch=E.readingReport(next).filter(v=>v.target!==readingDays.length);
+  if(mismatch.length&&!confirm(mismatch.length+' 个班的计划早读课时和所选日期数不一致。保存后需先调整任教计划，继续吗？'))return false;
+  change(next,'已更新早读日期');
+ });
+}
+function readingSummary(t){
+ if(!t.readingDays?.length)return '';
+ const off=t.days.map((_,d)=>d).filter(d=>!t.readingDays.includes(d)).map(d=>d+1);
+ return '每班早读 '+t.readingDays.length+' 节，每个早读日一节'+(off.length?'，第 '+off.join('、')+' 天不排早读':'')+'。';
+}
+function arrangementSummary(t,scope=''){
+ const {classes,cells}=Books.index(t);
+ const readings=E.readingReport(t),lines=[];
+ if(readings.length&&(!scope||scope==='早自习')){
+  const complete=readings.filter(v=>!v.missing.length&&!v.extra.length).length;
+  lines.push(readingSummary(t)+'已排齐 '+complete+' / '+readings.length+' 个班。');
+ }
+ let reg=0,joined=0,pairs=0,evening=0;
+ for(const [d,day] of cells.entries())for(const c of classes){
+  const regular=new Map();
+  let prev;
+  for(const [k,cell] of day.entries()){
+   const part=E.period(t,d,k),s=cell.find(x=>x.cs.includes(c))?.q.s;
+   if(part==='晚上'){
+    if(s)evening++;
+    if(prev){if(s&&s===prev.s)pairs++;prev=null}else prev={s};
+    continue;
+   }
+   prev=null;
+   if(!s||part==='早读')continue;
+   if(!regular.has(s))regular.set(s,[]);
+   regular.get(s).push({k,part});
+  }
+  for(const slots of regular.values())if(slots.length>1){
+   reg++;
+   if(slots.every((x,i)=>x.k===slots[0].k+i&&x.part===slots[0].part))joined++;
+  }
+ }
+ if(reg&&(!scope||scope==='正课'))lines.push('同班同日重复的正课共 '+reg+' 组，已连排 '+joined+' 组。');
+ if(evening&&(!scope||scope==='晚自习'))lines.push('晚自习同科连排 '+pairs+' 对，另有 '+(evening-2*pairs)+' 节未配对。');
+ return lines.length?'<div class="card"><b>早读与连排核对</b>'+lines.map(s=>'<div>'+esc(s)+'</div>').join('')+'</div>':'';
+}
 function statsView(){
  const {stats,axis}=Books.index(p);
  return '<h2>教师课时分布</h2><p>按循环内每一节实际授课计数，连排逐节计，合班只计一次。</p>'+table('编号 姓名 计划 实排 '+axis.map(a=>esc(a.label).replaceAll(' ','&#32;')).join(' ')+' 每日分布',stats.map((x,i)=>row(i+1,esc(x.t),x.target,x.total,...axis.map(a=>x.dist[a.label]),x.daily.join(' · '))));

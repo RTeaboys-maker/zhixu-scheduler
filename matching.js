@@ -14,6 +14,15 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
   return id;
  }));
  if(slots.length>1500)return;
+ const starts=new Set();
+ for(const day of index){
+  let offset=0;
+  for(const id of day){
+   if(slots[id].part!=='晚上'){offset=0;continue}
+   if(offset++%2===0&&slots[id+1]?.d===slots[id].d&&slots[id+1].part==='晚上')starts.add(id);
+  }
+ }
+ const night=j=>j.ids.length&&j.ids.every(i=>slots[i].part==='晚上');
  const dict=new Map(tasks.map(q=>[q.id,q]));
  const original=new Map(tasks.map(q=>[q,new Set()]));
  for(const x of table.plan)original.get(dict.get(x.id)).add(index[x.d][x.k]);
@@ -37,7 +46,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
   return xs;
  };
  let first;
- for(let attempt=1;attempt<=18&&Date.now()<deadline;attempt++){
+ for(let attempt=1;attempt<=42&&Date.now()<deadline;attempt++){
   const result=build(attempt);
   if(result)return result;
  }
@@ -52,6 +61,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
    return daily.get(key);
   }
   for(const job of all)job.left=job.n;
+  const regular=i=>slots[i].part==='上午'||slots[i].part==='下午';
   const classSet=q=>resource('c'+q.c);
   const staffSet=q=>q.t&&resource('t'+q.t);
   const occupants=shared?slots.map(()=>new Set()):null;
@@ -72,7 +82,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
   const free=(j,i)=>j.left>0&&j.allowed.has(i)&&!classSet(j.q).has(i)&&available(j.q,i);
   function account(q,i,step){
    const d=slots[i].d;
-   load(q)[d]+=step;
+   if(regular(i))load(q)[d]+=step;
    if(shared){
     if(step>0)occupants[i].add(q);else occupants[i].delete(q);
    }
@@ -92,7 +102,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
   const samePart=(i,k)=>slots[k]&&slots[i].d===slots[k].d&&slots[i].part===slots[k].part;
   const penalty=(q,i)=>{
    const d=slots[i].d;
-   return 12*load(q)[d]+(q.t?2*load(q.t)[d]:0)-(original.get(q).has(i)?2:0);
+   return (regular(i)?18*load(q)[d]:0)+(q.t?2*load(q.t)[d]:0)-(original.get(q).has(i)?2:0);
   };
   function best(xs,cost){
    let score=Infinity,answer;
@@ -106,7 +116,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
   function block(group,n){
    for(let z=0;z<n;z++){
     if(group.some(j=>j.left<2))return false;
-    const opts=group[0].ids.filter(i=>samePart(i,i+1)&&group.every(j=>free(j,i)&&free(j,i+1)));
+    const opts=group[0].ids.filter(i=>samePart(i,i+1)&&(slots[i].part!=='晚上'||starts.has(i))&&group.every(j=>free(j,i)&&free(j,i+1)));
     const i=best(opts,x=>group.reduce((v,j)=>v+penalty(j.q,x),0));
     if(i===undefined)return false;
     for(const j of group){reserve(j,i);reserve(j,i+1)}
@@ -134,7 +144,15 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
    for(const j of all.filter(j=>j.q===small&&j.left).sort((a,b)=>b.left-a.left)){
     const other=all.find(v=>v.q===large&&v.band===j.band&&v.left>=j.left);
     if(!other)return;
-    if(n&&j.left>=2*n){if(!block([j,other],n))return;n=0}
+    const normalDays=new Set(j.ids.filter(regular).map(i=>slots[i].d)).size;
+    if(normalDays&&j.left>=2*n){
+     const count=attempt<=12?Math.max(n,Math.min(Math.floor(j.left/2),j.left-normalDays)):n;
+     if(count&&!block([j,other],count))return;
+     n=0;
+    }
+    if(night(j)&&attempt<=36){
+     while(j.left>=2&&block([j,other],1)){}
+    }
     while(j.left){
      const i=best(j.ids.filter(i=>free(j,i)&&free(other,i)),i=>penalty(small,i)+penalty(large,i));
      if(i===undefined)return;
@@ -152,6 +170,41 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
   if(first)order.unshift(...order.splice(order.indexOf(first),1));
   for(const c of order){
    if(Date.now()>=deadline)return;
+   // First match whole evening pairs to adjacent slots (1–2, 3–4, ...).
+   // Odd hours and positions beside locks go through the single-slot matcher.
+   if(attempt<=36){
+    const evening=rows.get(c).filter(j=>night(j)&&j.left);
+    const requests=[],singles=[];
+    function addPair(a,b){
+     const options=[];
+     for(const i of starts){
+      if(free(a,i)&&free(b,i+1))options.push({i,a,b});
+      else if(a!==b&&free(b,i)&&free(a,i+1))options.push({i,a:b,b:a});
+     }
+     requests.push(randomize(options));
+    }
+    for(const j of evening){
+     for(let n=0;n<Math.floor(j.left/2);n++)addPair(j,j);
+     if(j.left%2)singles.push(j);
+    }
+    randomize(singles);
+    while(singles.length>=2)addPair(singles.pop(),singles.pop());
+    const pairs=new Map(),visited=new Set();
+    function allocate(options){
+     const slot=options.find(v=>!pairs.has(v.i));
+     if(slot){pairs.set(slot.i,{slot,options});return true}
+     for(const slot of options){
+      if(visited.has(slot.i))continue;
+      visited.add(slot.i);
+      if(allocate(pairs.get(slot.i).options)){pairs.set(slot.i,{slot,options});return true}
+     }
+     return false;
+    }
+    for(const options of requests.sort((a,b)=>a.length-b.length)){
+     visited.clear();allocate(options);
+    }
+    for(const {slot:{i,a,b}} of pairs.values()){reserve(a,i);reserve(b,i+1)}
+   }
    const group=rows.get(c).filter(j=>j.left);
    for(const j of group){
     const taken=classSet(j.q);
@@ -164,14 +217,14 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
     // assignment along an alternating path within this class.
     const i=best(j.open.filter(x=>!owner.has(x)),x=>penalty(j.q,x));
     if(i!==undefined){
-     owner.set(i,j);load(j.q)[slots[i].d]++;return true;
+     owner.set(i,j);if(regular(i))load(j.q)[slots[i].d]++;return true;
     }
     for(const x of j.open){
      if(seen.has(x))continue;
      seen.add(x);
      const prev=owner.get(x);
      if(prev===j||!assign(prev))continue;
-     load(prev.q)[slots[x].d]--;load(j.q)[slots[x].d]++;
+     if(regular(x)){load(prev.q)[slots[x].d]--;load(j.q)[slots[x].d]++;}
      owner.set(x,j);return true;
     }
     return false;
@@ -186,7 +239,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
    }
    const list=[];
    for(const [i,j] of owner){
-    load(j.q)[slots[i].d]--;
+    if(regular(i))load(j.q)[slots[i].d]--;
     place(j.q,i,j);
     if(!paired.has(j.q))list.push(entries.at(-1));
    }

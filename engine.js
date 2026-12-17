@@ -35,6 +35,7 @@ function engine(){
   const fallback=available.size===1?[...available][0]:'正课';
   for(const x of p.plan){
    const q=tasks.get(x.id);
+   if(!q||!p.days[x.d]?.[x.k])continue;
    if(!q.period&&!q.hours)for(let h=0;h<q.b;h++)result.get(q.id)[periods.indexOf(category(p,x.d,x.k+h))]++;
   }
   for(const q of p.tasks){
@@ -43,6 +44,47 @@ function engine(){
    counts[periods.indexOf(q.period||fallback)]+=Math.max(0,q.n-counts.reduce((a,b)=>a+b,0));
   }
   return result;
+ }
+ // Use the imported master's reading calendar for its related draft.
+ // An explicit calendar, including [] to opt out, always takes priority.
+ function upgradeReading(db){
+  for(const source of db.tables){
+   if(!source.platform||source.id.endsWith('_pre')||source.days.length!==12||!source.classes?.length)continue;
+   const drafts=db.tables.filter(p=>p.id===source.id+'_pre'&&p.platform?.sourceId===source.platform.sourceId&&p.days.length===12&&p.readingDays===undefined);
+   if(source.readingDays!==undefined&&!drafts.length)continue;
+   const dates=source.days.map((_,d)=>d).filter(d=>d!==6);
+   const counts=readingReport(source,dates);
+   const complete=counts.length&&counts.every(v=>v.target===dates.length&&!v.missing.length&&!v.extra.length);
+   if(complete&&source.readingDays===undefined)source.readingDays=dates.slice();
+   for(const p of drafts){
+    // A revised master may have moved a reading. Only fall back to the
+    // completed draft if the two band budgets still agree for every class.
+    const rows=readingReport(p,dates);
+    const fromMaster=p.tasks.some(q=>q.source==='总表补全'&&q.hours)&&counts.every(v=>v.target===dates.length)&&
+     counts.some(v=>!v.missing.length&&!v.extra.length)&&rows.every(v=>v.target===dates.length);
+    if((complete||fromMaster)&&(!p.enabled||rows.every(v=>!v.missing.length&&!v.extra.length)))p.readingDays=dates.slice();
+   }
+  }
+  return db;
+ }
+ function readingReport(p,dates=p.readingDays){
+  if(!dates?.length)return [];
+  const counts=allocation(p),tasks=new Map(p.tasks.map(q=>[q.id,q]));
+  const classes=new Map(classNames(p).map(c=>[c,{c,target:0,days:[],missing:[],extra:[]}]));
+  for(const q of p.tasks)for(const c of split(q.c))classes.get(c).target+=counts.get(q.id)[0];
+  for(const x of p.plan){
+   const q=tasks.get(x.id);
+   if(!q||!p.days[x.d]?.[x.k])continue;
+   for(let h=0;h<q.b;h++)if(period(p,x.d,x.k+h)==='早读')for(const c of split(q.c))classes.get(c).days.push(x.d);
+  }
+  for(const row of classes.values()){
+   row.missing=dates.filter(d=>!row.days.includes(d));
+   row.extra=row.days.filter((d,i)=>!dates.includes(d)||row.days.indexOf(d)!==i);
+  }
+  return [...classes.values()];
+ }
+ function classNames(p){
+  return [...new Set([...(p.classes||[]),...p.tasks.flatMap(q=>split(q.c))])];
  }
  function scoped(p,scope){
   if(!periods.includes(scope))throw Error('请选择有效的排课时段');
@@ -85,7 +127,10 @@ function engine(){
    extra.n+=q.b;x.id=extra.id;
   }
   const ids=new Set([...reserved.values()].map(q=>q.id));
-  return {table:{...p,tasks:[...selected,...reserved.values()],plan:[...plan.filter(x=>selectedIds.has(x.id)),...cross],autoRules},keep,ids};
+  const table={...p,tasks:[...selected,...reserved.values()],plan:[...plan.filter(x=>selectedIds.has(x.id)),...cross],autoRules};
+  if(scope!=='早自习')delete table.readingDays;
+  else if(p.readingDays?.length)table.classes=classNames(p);
+  return {table,keep,ids};
  }
  function chiefs(p){
   const group=new Map();
@@ -146,6 +191,7 @@ function engine(){
  }
  function restricted(p,q,d,k,group){
   const time=p.days[d][k];
+  if(p.readingDays?.length&&period(p,d,k)==='早读'&&!p.readingDays.includes(d))return '当日不排早读';
   if(q.period&&q.period!==category(p,d,k))return '不属于'+q.period+'时段';
   const rule=p.rules?.find(r=>matches(q,r,r.by==='chief'?(group||chiefs(p)):null)&&r.slots.includes(d+'@'+time));
   if(rule)return ({t:'教师',s:'学科',id:'课程',school:'全校',grade:'年级',chief:'班主任组'})[rule.by]+'禁排';
@@ -209,6 +255,12 @@ function engine(){
    const {q,d,k}=x;
    const list=x.list||times(q,d,k);
    if(!list)return '时段不在任务范围内';
+   const p=tables[q.i];
+   if(p.readingDays?.length&&p.readingDays.includes(d)){
+    const count=list.filter((_,h)=>period(p,d,k+h)==='早读').length;
+    if(count>1||count&&used[d].some(y=>!skip?.has(y)&&q.i===y.q.i&&q.groups.some(c=>y.q.groups.includes(c))&&
+     y.list.some((_,h)=>period(p,d,y.k+h)==='早读')))return '第'+(d+1)+'天同班只能排一节早读';
+   }
    for(const time of list){
     const label='第'+(d+1)+'天 '+time+' ';
     const rule=restricted(tables[q.i],q,d,k+list.indexOf(time),groups[q.i]);
@@ -260,6 +312,12 @@ function engine(){
    }
    if(diff>0)missing.push(q.name+' 缺 '+diff+' 节');
   }
+  for(const p of tables)if(p.readingDays?.length){
+   for(const row of readingReport(p)){
+    if(row.missing.length)missing.push(p.name+' · '+row.c+' 班缺早读：第 '+row.missing.map(d=>d+1).join('、')+' 天');
+    if(row.extra.length)missing.push(p.name+' · '+row.c+' 班早读多排：第 '+row.extra.map(d=>d+1).join('、')+' 天');
+   }
+  }
   if(!tasks.length)missing.push('请添加任教计划');
   return {tasks,counts,errors,missing,items,choices,check,put,used,days,banned,actual,roomErrors};
  }
@@ -274,6 +332,7 @@ function engine(){
   if(days.some(row=>row.some((s,i)=>i&&overlap(s,row[i-1]))))throw Error('作息时段交叠，请先统一各表的节次起止时间');
   const out={id,name,grade:[...new Set(ps.map(p=>p.grade))].join('/'),type:ps.some(p=>p.type==='走班')?'走班':'行政班',days,use,tasks:[],plan:[],mutex:ps.flatMap(p=>p.mutex)};
   out.rules=[];out.segments={};out.slotNames={};out.customSegments=true;out.teachers={};
+  if(ps[0].readingDays?.length&&ps.every(p=>p.readingDays?.length===ps[0].readingDays.length&&p.readingDays.every(d=>ps[0].readingDays.includes(d))))out.readingDays=ps[0].readingDays.slice();
   const chiefSlots=ps.map(p=>(p.rules?.find(r=>r.by==='chief')?.slots||[]).slice().sort());
   const sameGroupRule=chiefSlots.every(slots=>slots.join()===chiefSlots[0].join());
   ps.forEach((p,i)=>{
@@ -405,6 +464,6 @@ function engine(){
    return other;
   };
  }
- return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,matches,restricted,swapper,boardStatus,fixActivities};
+ return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,matches,restricted,swapper,boardStatus,fixActivities};
 }
 if(typeof module!=='undefined'){const core=engine();module.exports={...core,solve:require('./solver')(core)}}

@@ -1,5 +1,124 @@
 'use strict';
-function makeSolver({prepare,audit,period,scoped,category,periods},matchClasses){
+function makeSolver({prepare,audit,period,scoped,category,periods,allocation,readingReport},matchClasses){
+ // Optimize only within each class and time band. A swap can change
+ // the order of a day without changing the weekly subject totals.
+ function compact(tables,rooms,use,end,report){
+  const state=prepare(tables,rooms,use);
+  if(state.errors.length||state.missing.length)return;
+  const protectedItems=new Set(),classes=new Map(),bands=tables.map(p=>p.days.map((day,d)=>day.map((_,k)=>period(p,d,k))));
+  const sizes=tables.map(p=>p.days.reduce((n,day)=>n+day.length,0));
+  const total=state.items.reduce((n,x)=>n+x.q.b,0);
+  for(const x of state.items){
+   const {q}=x,p=tables[q.i];
+   if(q.groups.length!==1||q.b!==1||sizes[q.i]>1500)continue;
+   if(x.lock||p.autoRules?.pairs?.some(pair=>pair.some(a=>a.c===q.c&&a.s===q.s)))protectedItems.add(x);
+   const id=JSON.stringify([q.i,q.c]);
+   if(!classes.has(id))classes.set(id,{p,i:q.i,entries:[]});
+   classes.get(id).entries.push(x);
+  }
+  let changes=0;
+  for(const {p,i,entries} of classes.values()){
+   if(Date.now()>=end)break;
+   if(entries.length<2)continue;
+   const rows=p.days.map(day=>Array(day.length).fill(null));
+   for(const x of entries)rows[x.d][x.k]=x;
+   const parts=bands[i];
+   // Keep enough actual pairs for explicit double-period rules.
+   for(const {s,n} of p.autoRules?.doubles||[]){
+    let remaining=n;
+    for(const [d,row] of rows.entries())for(let k=1;remaining&&k<row.length;k++){
+     if(row[k]?.q.s!==s||row[k-1]?.q.s!==s||parts[d][k]!==parts[d][k-1])continue;
+     protectedItems.add(row[k]);protectedItems.add(row[k-1]);remaining--;k++;
+    }
+   }
+   for(const night of [true,false]){
+    const keys=rows.map((row,d)=>row.map((_,k)=>k).filter(k=>night?parts[d][k]==='晚上':['上午','下午'].includes(parts[d][k])));
+    const slots=keys.flatMap((ks,d)=>ks.map(k=>({d,k})));
+    if(!slots.length)continue;
+    const peer=rows.map(()=>[]);
+    if(night)for(const [d,ks] of keys.entries()){
+     for(let j=1;j<ks.length;j++)if(ks[j]===ks[j-1]+1){
+      peer[d][ks[j]]=ks[j-1];peer[d][ks[j-1]]=ks[j];j++;
+     }
+    }
+    function score(d){
+     const row=rows[d],ks=keys[d];
+     let cost=0;
+     if(night){
+      for(const k of ks)if(row[k]&&row[k]?.q.s!==row[peer[d][k]]?.q.s)cost++;
+      return cost;
+     }
+     for(let a=0;a<ks.length;a++){
+      const k=ks[a],s=row[k]?.q.s;
+      if(!s)continue;
+      for(let b=0;b<a;b++){
+       const j=ks[b];
+       if(s===row[j]?.q.s)cost+=k===j+1&&parts[d][k]===parts[d][j]?1:50;
+      }
+     }
+     return cost;
+    }
+    const scores=keys.map((_,d)=>score(d));
+    const unplace=x=>{const list=state.used[x.d];list.splice(list.indexOf(x),1)};
+    const move=(x,d,k)=>{x.d=d;x.k=k;state.put(x)};
+    function swap(a,b,c){
+     const {d,k}=a,{d:e,k:h}=b,x=rows[d][k],y=rows[e][h];
+     if(!x||protectedItems.has(x)||protectedItems.has(y)||x.q.s===y?.q.s)return false;
+     const z=c?rows[c.d][c.k]:y;
+     if(c&&(protectedItems.has(z)||z?.q.s===y?.q.s||z?.q.s===x.q.s))return false;
+     rows[d][k]=z;rows[e][h]=x;
+     if(c)rows[c.d][c.k]=y;
+     const third=c&&c.d!==d&&c.d!==e;
+     const first=score(d),second=e===d?0:score(e),last=third?score(c.d):0;
+     if(first+second+last<scores[d]+(e===d?0:scores[e])+(third?scores[c.d]:0)){
+      const skip=new Set([x,y,z]);
+      if(!state.check({q:x.q,d:e,k:h},skip)&&(!z||!state.check({q:z.q,d,k},skip))&&(!c||!y||!state.check({q:y.q,...c},skip))){
+       unplace(x);if(z)unplace(z);if(c&&y)unplace(y);
+       move(x,e,h);if(z)move(z,d,k);if(c&&y)move(y,c.d,c.k);
+       scores[d]=first;if(e!==d)scores[e]=second;if(third)scores[c.d]=last;
+       changes++;return true;
+      }
+     }
+     rows[d][k]=x;rows[e][h]=y;
+     if(c)rows[c.d][c.k]=z;
+     return false;
+    }
+    for(let round=0;round<4;round++){
+     const before=changes;
+     for(const a of slots){
+      if(Date.now()>=end)break;
+      const {d,k}=a,x=rows[d][k];
+      if(!x||protectedItems.has(x)||scores[d]<(night?1:50))continue;
+      const s=x.q.s;
+      if(night){
+       if(rows[d][peer[d][k]]?.q.s===s)continue;
+      }else if(!keys[d].some(h=>rows[d][h]?.q.s===s&&h!==k&&(Math.abs(h-k)>1||parts[d][k]!==parts[d][h])))continue;
+      report(night?'晚自习连排':'同科连排',total,x.q,{feasible:true});
+      // Reorder the same day first, then consider other days.
+      if(keys[d].some(h=>swap(a,{d,k:h})))continue;
+      if(slots.some(b=>b.d!==d&&(!night||rows[b.d][peer[b.d][b.k]]?.q.s===s)&&swap(a,b)))continue;
+      // If a direct exchange blocks a teacher, try moving the displaced
+      // lesson through a third slot. The destination must complete a pair.
+      for(const b of slots){
+       if(Date.now()>=end)break;
+       const {d:e,k:h}=b,y=rows[e][h];
+       if(!y||y.q.s===s||protectedItems.has(y))continue;
+       const neighbors=night?[peer[e][h]]:[h-1,h+1].filter(j=>parts[e][h]===parts[e][j]);
+       if(!neighbors.some(j=>rows[e][j]?.q.s===s&&rows[e][j]!==x))continue;
+       if(state.check({q:x.q,d:e,k:h},new Set([y])))continue;
+       if(slots.some(c=>c!==a&&c!==b&&swap(a,b,c)))break;
+      }
+     }
+     if(changes===before||Date.now()>=end)break;
+    }
+   }
+  }
+  if(!changes)return;
+  const output=tables.map(p=>({...p,plan:[]}));
+  for(const {q,d,k,lock} of state.items)output[q.i].plan.push({id:q.id,d,k,lock:!!lock});
+  if(!audit(output,rooms,use).ok)return;
+  return {output,changes};
+ }
  function solve(tables,rooms,use,ms=5000,progress=()=>{},scope=''){
   if(scope){
    if(tables.length!==1)return {errors:['分时段排课仅支持独立排课']};
@@ -15,6 +134,17 @@ function makeSolver({prepare,audit,period,scoped,category,periods},matchClasses)
    }
    return result;
   }
+  // Keep unclassified platform assignments in their original time bands.
+  if(tables.some(p=>p.readingDays?.length&&p.tasks.some(q=>!q.hours&&!q.period&&q.b===1))){
+   const inputs=tables.map(p=>{
+    if(!p.readingDays?.length)return p;
+    const counts=allocation(p);
+    return {...p,tasks:p.tasks.map(q=>q.hours||q.period||q.b!==1?q:{...q,hours:counts.get(q.id)})};
+   });
+   const result=solve(inputs,rooms,use,ms,progress);
+   if(result.best)result.best=result.best.map((v,i)=>({...tables[i],plan:v.plan}));
+   return result;
+  }
   const start=Date.now(), end=start+ms;
   const total=tables.reduce((n,p)=>n+p.tasks.reduce((s,q)=>s+q.n,0),0);
   let lastUpdate=-Infinity,peak=0,milestone=0;
@@ -28,6 +158,14 @@ function makeSolver({prepare,audit,period,scoped,category,periods},matchClasses)
    progress({stage,placed,peak,total,elapsed:now-start,task:q?{c:q.c,s:q.s,t:q.t}:null,...extra});
   }
   report('检查规则',0,null);
+  const morningErrors=[];
+  for(const p of tables)if(p.readingDays?.length){
+   for(const v of readingReport(p))if(v.target!==p.readingDays.length)
+    morningErrors.push(v.c+' 班需早读 '+p.readingDays.length+' 节，任教计划为 '+v.target+' 节，请核对早读课时');
+   for(const d of p.readingDays)if(!p.days[d].some((_,k)=>period(p,d,k)==='早读'))
+    morningErrors.push('第 '+(d+1)+' 天作息没有早读时段');
+  }
+  if(morningErrors.length)return {errors:morningErrors};
   const base=tables.map(p=>({...p,plan:p.plan.filter(x=>x.lock)}));
   const {tasks,counts,errors,choices,check,put,used,actual}=prepare(base,rooms,use);
   const locked=tasks.reduce((n,q)=>n+counts.get(q),0);
@@ -156,8 +294,26 @@ function makeSolver({prepare,audit,period,scoped,category,periods},matchClasses)
     if(!changed)return;
    }
   }
+  function finish(result){
+   if(!result.best)return result;
+   const improved=Date.now()<end&&compact(result.best,rooms,use,end,report);
+   if(improved){
+    // Recheck hard synchronized and consecutive-period requirements using
+    // the original task identities, including locks and multi-slot items.
+    const dict=new Map(tasks.map(q=>[JSON.stringify([q.i,q.id]),q]));
+    const days=used.map(()=>[]);
+    improved.output.forEach((p,i)=>p.plan.forEach(x=>days[x.d].push({...x,q:dict.get(JSON.stringify([i,x.id]))})));
+    if(constraints.every(r=>satisfied(r,days))){
+     result.best=improved.output;
+     result.changes=(result.changes||0)+improved.changes;
+    }
+   }
+   result.elapsed=Date.now()-start;
+   report('复核通过',total,null,{feasible:true,changes:result.changes},true);
+   return result;
+  }
   const repaired=repair();
-  if(repaired){report('复核通过',total,null,{feasible:true},true);return repaired}
+  if(repaired)return finish(repaired);
   if(matchClasses&&tables.length===1&&total>=80&&jobs.length&&Date.now()<end){
    const p=tables[0],dict=new Map(tasks.map(q=>[q.id,q]));
    const validate=plan=>{
@@ -169,8 +325,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods},matchClasses)
    const result=matchClasses({table:p,rooms,use,tasks,jobs,constraints,period,deadline:Date.now()+(end-Date.now())*0.7,report,validate});
    if(result){
     const {plan,firstAt,changes,attempt}=result;
-    report('复核通过',total,null,{feasible:true,changes,attempt},true);
-    return {best:[{...p,plan}],errors:[],elapsed:Date.now()-start,firstMs:firstAt-start,changes,attempt};
+    return finish({best:[{...p,plan}],errors:[],elapsed:Date.now()-start,firstMs:firstAt-start,changes,attempt});
    }
   }
   let best=null,score=Infinity,nodes=0,deep=0,placed=locked,firstMs,blocked='',timeout=false;
@@ -178,7 +333,13 @@ function makeSolver({prepare,audit,period,scoped,category,periods},matchClasses)
   function cost(x){
    let v=0;
    for(const y of used[x.d]){
-    if(y.q.s===x.q.s&&y.q.groups.some(c=>x.q.groups.includes(c)))v+=15;
+    if(y.q.s===x.q.s&&y.q.groups.some(c=>x.q.groups.includes(c))){
+     const part=period(base[x.q.i],x.d,x.k),other=period(base[y.q.i],y.d,y.k);
+     if(part===other){
+      const adjacent=x.k+x.q.b===y.k||y.k+y.q.b===x.k;
+      v+=adjacent?(part==='晚上'?-95:-14):60;
+     }else if(['上午','下午'].includes(part)&&['上午','下午'].includes(other))v+=60;
+    }
     if(y.q.t===x.q.t)v+=2;
     if(y.q.groups.some(c=>x.q.groups.includes(c)))v++;
     for(const {groups} of byTask.get(x.q)||[]){
@@ -230,8 +391,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods},matchClasses)
    for(const j of jobs)for(let i=j.opts.length-1;i>0;i--){const k=Math.floor(Math.random()*(i+1));[j.opts[i],j.opts[k]]=[j.opts[k],j.opts[i]]}
    if(!dfs(0)||score===0||!jobs.length)break;
   }
-  if(best)report('复核通过',total,null,{feasible:true,nodes},true);
-  return {best,score,nodes,firstMs,elapsed:Date.now()-start,errors:best?[]:[timeout?'时间已到，尚未找到合格方案，可增加时间重试':'当前规则下未找到可行方案',blocked&&'受阻任务：'+blocked].filter(Boolean)};
+  return finish({best,score,nodes,firstMs,elapsed:Date.now()-start,errors:best?[]:[timeout?'时间已到，尚未找到合格方案，可增加时间重试':'当前规则下未找到可行方案',blocked&&'受阻任务：'+blocked].filter(Boolean)});
  }
  return solve;
 }

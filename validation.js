@@ -25,7 +25,7 @@ function validateWorkspace(db, E) {
       optional(room,['subjects','ban'])&&typeof room.on==='boolean','场地设置无效');
   }
   function table(p,backup=false){
-    fields(p,'name id grade type days tasks plan use enabled mutex rules segments labels subjects teachers classes backup platform autoRules slotNames customSegments');
+    fields(p,'name id grade type days tasks plan use enabled mutex rules segments labels subjects teachers classes backup platform autoRules slotNames customSegments readingDays');
     ensure(flags(p,['customSegments']));
     if(p.slotNames!==undefined){
       ensure(obj(p.slotNames)&&Object.entries(p.slotNames).every(([k,v])=>/^(早读|上午|下午|晚上)([1-9]|[1-3]\d|4[0-8])$/.test(k)&&str(v,24)&&v.trim()===v&&v.length>0&&!/[\r\n\t]/.test(v)),'节次名称无效');
@@ -52,6 +52,8 @@ function validateWorkspace(db, E) {
     ensure(id(p.id)&&str(p.name)&&p.name&&str(p.grade)&&['行政班','走班'].includes(p.type)&&
       typeof p.use==='boolean'&&flags(p,['enabled']));
     ensure(list(p.days,366)&&p.days.length>0&&list(p.tasks,10000)&&list(p.plan,50000)&&list(p.mutex,1000),'课表规模或作息无效');
+    if(p.readingDays!==undefined)ensure(list(p.readingDays,p.days.length)&&new Set(p.readingDays).size===p.readingDays.length&&
+      p.readingDays.every(d=>number(d,0,p.days.length-1)),'早读日期无效');
     for(const day of p.days){
       ensure(list(day,48)&&day.length&&day.every((s,i)=>str(s)&&E.valid(s)&&
         (!i||day[i-1]<=s&&!E.overlap(day[i-1],s))),'作息时间无效或重叠');

@@ -32,7 +32,8 @@ function validateWorkspace(db, E) {
     }
     if(p.platform!==undefined){
       const a=p.platform;
-      fields(a,'sourceId notes summary teaching marks');
+      fields(a,'sourceId notes summary teaching marks chiefGroup');
+      ensure(flags(a,['chiefGroup']));
       ensure(id(a.sourceId)&&list(a.notes,500)&&a.notes.every(v=>str(v,5000)));
       ensure(list(a.summary,50)&&a.summary.every(r=>list(r,2)&&str(r[0])&&list(r[1],5000)&&r[1].every(v=>str(v,20000))));
       ensure(list(a.teaching,5000)&&a.teaching.every(r=>strings(r,500)));
@@ -79,9 +80,10 @@ function validateWorkspace(db, E) {
     }
     if(p.rules!==undefined){
       ensure(list(p.rules,10000));
+      ensure(p.rules.filter(r=>r?.by==='chief').length<=1,'班主任组禁排重复');
       for(const r of p.rules){
         fields(r,'by target slots');
-        ensure(['s','t','id','school','grade'].includes(r.by)&&str(r.target)&&strings(r.slots,18000)&&r.slots.every(s=>{
+        ensure(['s','t','id','school','grade','chief'].includes(r.by)&&str(r.target)&&(r.by!=='chief'||r.target==='班主任组')&&strings(r.slots,18000)&&r.slots.every(s=>{
           const [day,time]=s.split('@');
           return /^\d+$/.test(day)&&p.days[day]?.includes(time)&&s===day+'@'+time;
         }),'禁排规则无效');

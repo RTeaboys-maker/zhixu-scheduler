@@ -4,6 +4,8 @@ const actions={
   go,backup,restore,print:()=>window.print(),openTable,manage,editTable,importPanel,run,exportPanel,
   excelOut,batch,task,manual,removeTask,segments,mutex,room,extend,toggle,withdraw,clearFree,
   undo,inspectRule,unlockAt,saveRules,csv,slotNames,planCell,chief,
+  markChiefRow,clearChiefSlots,
+  editChiefs(){byClassPlan=true;go(2)},
   planMode(mode){byClassPlan=mode;render()},
   switchView(index){view=index;who='';go(1)},
   switchRule(value){kind=value;item='';render()},

@@ -1,5 +1,6 @@
 'use strict';
 const {DatabaseSync}=require('node:sqlite');
+const E=require('./engine');
 const {randomBytes,scrypt,createCipheriv,createDecipheriv,createHmac}=require('node:crypto');
 const derive=require('node:util').promisify(scrypt);
 
@@ -10,6 +11,9 @@ function viewerKey(key){
 function viewerState(state){
   const view=structuredClone(state);
   for(const t of view.tables){
+    const group=E.chiefs(t);
+    if(t.rules)t.rules=t.rules.flatMap(r=>r.by!=='chief'?[r]:
+      t.tasks.filter(q=>E.matches(q,r,group)).map(q=>({by:'id',target:q.id,slots:r.slots})));
     delete t.backup;
     delete t.teachers;
     delete t.platform;
@@ -123,7 +127,7 @@ function storage(file){
     read(key,v=version()){
       const row=sql('SELECT payload FROM revisions WHERE version=?').get(v);
       if(!row)return null;
-      return JSON.parse(unseal(key,'zhixu:v1:'+v,row.payload).toString());
+      return E.upgradeChiefs(JSON.parse(unseal(key,'zhixu:v1:'+v,row.payload).toString()));
     },
     readViewer(key,v){
       const row=sql('SELECT payload FROM viewer_copy WHERE version=?').get(v);

@@ -4,6 +4,7 @@ const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replac
 const uid=()=>crypto.randomUUID(),unique=a=>[...new Set(a.filter(Boolean))];
 const online=typeof backend!=='undefined',readonly=online&&backend.role==='viewer';
 let raw=online?JSON.stringify(backend.state):localStorage.getItem(key),db=raw?JSON.parse(raw):structuredClone(initial),p,page=1,view=4,who='',picked=-1,selected=new Set(),timer;
+E.upgradeChiefs(db);
 const icon=path=>`<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${path}"/></svg>`;
 const btn=(title,action,cls='')=>`<button type="button" class="${cls}" data-action="${esc(action)}">${title}</button>`;
 const field=(label,id,value='',type='text')=>`<label>${label}<input id="${id}" type="${type}" value="${esc(value)}" ${type==='number'?'min="1" required':''}></label>`;
@@ -45,7 +46,7 @@ function restore(){
  const f=$('file').files[0];if(!f)throw Error('请选择文件');
  if(f.size>12*1024*1024)throw Error('备份超过 12 MB');
  f.text().then(s=>{
- const a=JSON.parse(s);validateWorkspace(a,E);
+ const a=JSON.parse(s);validateWorkspace(a,E);E.upgradeChiefs(a);validateWorkspace(a,E);
  for(const t of a.tables)E.audit([t],a.rooms,t.use);
  db=a;selected.clear();page=0;modal.close();save('已恢复备份');
  }).catch(()=>$('err').textContent='无法读取此备份');return false;

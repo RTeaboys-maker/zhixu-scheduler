@@ -97,6 +97,39 @@ test('旧平台上1自动归入早自习，节次改名同步统计和 Excel，�
  p.customSegments=true;assert.equal(E.category(p,0,0),'正课');
  p.slotNames={'上午1':'上午2'};assert.throws(()=>B.index(p),/重复/);
 });
+test('从任教计划生成班主任组，去重、忽略空白并约束跨班教学和分时段排课',async()=>{
+ const p={...sample(),classes:['01','02','03']},w=B.spreadsheet(p,'template'),s=w.worksheets[0];
+ for(const [i,chief] of [' 甲 ','甲',''].entries()){
+  const r=i+3;
+  for(const [col,value] of Object.entries({A:'2025',B:'0'+(i+1),C:chief,D:['乙','丙','甲'][i],F:1}))s.getCell(col+r).value=value;
+ }
+ const info=B.teaching(await w.xlsx.writeBuffer());
+ assert.deepEqual([...E.chiefs(info)],[['甲',['01','02']]]);
+ const table={...p,...info,plan:[],rules:[{by:'chief',target:'班主任组',slots:['0@'+p.days[0][1]]}]};
+ for(const scope of ['','正课']){
+  const [best]=E.solve([table],[],false,1000,undefined,scope).best;
+  assert.equal(best.plan.find(x=>x.id==='i2').k,2);
+  assert.equal(E.audit([best],[],false).ok,true);
+ }
+ table.plan=[{id:'i2',d:0,k:1,lock:true}];
+ assert.match(E.audit([table],[],false).errors[0],/班主任组禁排/);
+ assert.equal(E.solve([table],[],false,1000).best,undefined);
+ table.teachers={'01':'乙'};
+ assert.equal(E.restricted(table,table.tasks[2],0,1),'');
+ assert.equal(E.restricted(table,table.tasks[0],0,1),'班主任组禁排');
+});
+test('班主任禁排覆盖调换两端、连排第二节，合并时保留原表规则范围',()=>{
+ const p=sample();p.teachers={'01':'甲'};p.rules=[{by:'chief',target:'班主任组',slots:['0@'+p.days[0][1]]}];
+ assert.match(E.swapper(p,[],0)(1),/班主任组禁排/);
+ assert.match(E.swapper(p,[],1)(0),/班主任组禁排/);
+ const other={...sample(),teachers:{'02':'戊'},tasks:[{id:'other',t:'戊',s:'活动',c:'02',n:1,b:1}],plan:[{id:'other',d:0,k:1}]};
+ const merged=E.merge([p,other],[],false,'总','m');
+ assert.equal(E.chiefs(merged).size,2);
+ assert.ok(E.restricted(merged,merged.tasks[0],0,1));
+ assert.equal(E.restricted(merged,merged.tasks.at(-1),0,1),'');
+ p.tasks[0].n=p.tasks[0].b=2;
+ assert.match(E.audit([p],[],false).errors[0],/班主任组禁排/);
+});
 test('离线包初始化、双浮窗及页面切换',()=>{
 const fs=require('node:fs'),vm=require('node:vm');
 const ui={main:{},side:{},modal:{showModal(){},querySelector(){return {}}},board:{scrollTo(){}},floaters:{},notice:{}};
@@ -119,6 +152,21 @@ ui.board.onmouseover({target:{closest:()=>({dataset:{i}})}});
 assert.match(ui.floaters.innerHTML,/悬停预览/);assert.match(ui.floaters.innerHTML,/已固定/);
 ui.board.onmouseleave();assert.doesNotMatch(ui.floaters.innerHTML,/悬停预览/);
 run('go(3);kind="fixed";render()');assert.match(ui.main.innerHTML,/已排/);
+run('p.teachers={"01":"甲","02":"甲","03":"乙"};actions.switchRule("chief")');
+assert.match(ui.main.innerHTML,/班主任组 · 2 人/);
+assert.match(ui.main.innerHTML,/01班、02班/);
+assert.match(ui.main.innerHTML,/保存班主任组禁排/);
+run('document.querySelector=()=>({classList:{toggle(){}}});markChiefRow(0)');
+assert.equal(run('draft.size'),5);
+run('markChiefRow(0)');assert.equal(run('draft.size'),0);
+run('markChiefRow(0);document.querySelectorAll=()=>[];clearChiefSlots()');assert.equal(run('draft.size'),0);
+run('p.teachers={"01":p.tasks[0].t};p.plan=[{id:p.tasks[0].id,d:0,k:0,lock:true}];markChiefRow(0);saveRules()');
+assert.match(ui.modal.innerHTML,/固定课程/);assert.equal(run('p.plan[0].lock'),true);
+run('p.plan[0].lock=false;confirm=()=>false;saveRules()');
+assert.equal(run('p.plan.length'),1);
+run('confirm=()=>true;let changed;change=next=>{changed=next};saveRules()');
+assert.equal(run('changed.plan.length'),0);assert.equal(run('changed.rules[0].by'),'chief');
+assert.equal(run('changed.rules[0].slots.length'),5);
 run('go(1);exportPanel()');assert.match(ui.modal.innerHTML,/教师课表_一师一表/);
 });
 

@@ -43,15 +43,10 @@ function convert(y){
  }));
  for(const entry of source['教师不排课']){
   if(entry.startsWith('班主任(')){
-   const [group,text]=entry.split('：');
-   const names=group.slice(4,-1).split(',');
-   check(names.length===y.homeNames.length&&names.every(t=>y.homeNames.includes(t)));
-   const slots=text.split(',').flatMap(x=>{
-    const m=x.match(/^(周[一二三四五六日]|\d+)第([\d、]+)节$/);check(m);
-    const day=m[1].startsWith('周')?'一二三四五六日'.indexOf(m[1][1])+1:Number(m[1]);
-    return m[2].split('、').map(k=>day+'-'+k);
-   });
-   for(const t of names)rule('t',t,slots);
+   const {names,slots}=E.chiefSource(entry);
+   const expected=new Set(y.homeNames.filter(Boolean)),actual=new Set(names);
+   check(actual.size===expected.size&&names.every(t=>expected.has(t)));
+   rule('chief','班主任组',slots);
   }else if(entry.startsWith('null：'))notes.push('教师未识别，暂未执行禁排 · '+entry.slice(5));
  }
  for(const pair of source['教师互斥'])notes.push('互斥仅有编号，未绑定教师 · '+pair);
@@ -65,7 +60,7 @@ function convert(y){
   });
   check(sides.length===2);pairs.push(sides);
  }
- const platform={sourceId:y.id,notes,summary:y.summary,teaching:y.teaching,marks:[]};
+ const platform={sourceId:y.id,notes,summary:y.summary,teaching:y.teaching,marks:[],chiefGroup:true};
  function table(pre){
   const grid=pre?y.pre:y.actual,classes=y.classes.slice(0,grid[0].length);
   check(classes.length&&(pre||classes.length===y.classes.length));

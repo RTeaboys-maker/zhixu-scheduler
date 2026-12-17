@@ -19,8 +19,28 @@ test('逐格保留锁定、活动和预排，禁排按平台节序生效，缺�
  assert.ok(pre.plan.every(x=>x.lock));assert.equal(pre.classes.length,1);
  assert.equal(p.platform.notes.length,3);assert.equal(p.mutex.length,0);
  assert.equal(p.tasks.at(-1).activity,true);
- for(const [k,label] of [[5,'教师'],[10,'学科'],[11,'年级'],[12,'全校']])assert.equal(E.restricted(p,p.tasks[0],0,k),label+'禁排');
+ for(const [k,label] of [[5,'班主任组'],[10,'学科'],[11,'年级'],[12,'全校']])assert.equal(E.restricted(p,p.tasks[0],0,k),label+'禁排');
+ assert.equal(p.rules.filter(r=>r.by==='chief').length,1);
+ assert.equal(E.chiefs(pre).size,1);
  const bad=fixture();bad.actual[0][0][0]='甲科2';assert.throws(()=>convert(bad));
+});
+test('旧平台按来源恢复共同禁排，保留个人补充，清空后不会恢复旧规则',()=>{
+ const [p]=convert(fixture()),db={tables:[p],current:p.id,rooms:[]};
+ delete p.platform.chiefGroup;
+ const slot='0@'+p.days[0][5],extra='0@'+p.days[0][6];
+ p.rules=[{by:'t',target:'甲师',slots:[slot,extra]},{by:'t',target:'乙师',slots:[slot]}];
+ const modified=structuredClone(p);modified.rules[1].slots=[extra];
+ E.upgradeChiefs({tables:[modified]});assert.equal(modified.rules.some(r=>r.by==='chief'),false);
+ E.upgradeChiefs(db);
+ assert.deepEqual(p.rules,[{by:'t',target:'甲师',slots:[extra]},{by:'chief',target:'班主任组',slots:[slot]}]);
+ p.teachers['1']='丙师';
+ assert.equal(E.restricted(p,p.tasks[0],0,5),'');
+ assert.equal(E.restricted(p,p.tasks[0],0,6),'教师禁排');
+ assert.equal(E.restricted(p,{t:'丙师'},0,5),'班主任组禁排');
+ require('./validation')(db,E);
+ p.rules.push(p.rules[1]);assert.throws(()=>require('./validation')(db,E),/禁排重复/);
+ p.rules=p.rules.slice(0,1);
+ E.upgradeChiefs(db);assert.equal(p.rules.length,1);
 });
 test('自动排课执行两节连排及异科同步，拒绝不符的锁定安排',()=>{
  const [p]=convert(fixture());
@@ -50,5 +70,9 @@ test('导入只处理管理员，失败可重试，成功一次性追加并从�
  assert.equal(db.version(),2);assert.deepEqual(db.read(key,1),original);
  const next=db.read(key);assert.equal(next.current,'ydk_123');
  assert.deepEqual(next.tables.slice(0,-2),original.tables);assert.deepEqual(next.rooms,original.rooms);
- assert.ok(next.tables.at(-2).platform);assert.equal(db.readViewer(viewerKey(key),2).tables.at(-2).platform,undefined);
+ assert.ok(next.tables.at(-2).platform);
+ const view=db.readViewer(viewerKey(key),2).tables.at(-2);
+ assert.equal(view.platform,undefined);assert.equal(view.teachers,undefined);
+ assert.equal(view.rules.some(r=>r.by==='chief'),false);
+ assert.equal(E.restricted(view,view.tasks[0],0,5),'课程禁排');
 });

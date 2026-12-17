@@ -81,17 +81,74 @@ function engine(){
   const ids=new Set([...reserved.values()].map(q=>q.id));
   return {table:{...p,tasks:[...selected,...reserved.values()],plan:[...plan,...cross],autoRules},keep,ids};
  }
- function matches(q,r){return r.by==='school'||r.by==='grade'||q[r.by]===r.target}
- function restricted(p,q,d,k){
+ function chiefs(p){
+  const group=new Map();
+  for(const [c,value] of Object.entries(p.teachers||{})){
+   const name=value.trim();
+   if(!name)continue;
+   if(!group.has(name))group.set(name,[]);
+   group.get(name).push(c);
+  }
+  return group;
+ }
+ function chiefSource(entry){
+  const m=entry.match(/^班主任\(([^)]+)\)：(.+)$/);
+  if(!m)throw Error('班主任组规则格式无效');
+  const slots=m[2].split(',').flatMap(x=>{
+   const part=x.match(/^(周[一二三四五六日]|\d+)第([\d、]+)节$/);
+   if(!part)throw Error('班主任禁排时段无效');
+   const day=part[1].startsWith('周')?'一二三四五六日'.indexOf(part[1][1])+1:Number(part[1]);
+   return part[2].split('、').map(k=>day+'-'+k);
+  });
+  return {names:m[1].split(','),slots};
+ }
+ // Recover only bans explicitly documented as group bans and still shared
+ // by every original member. Individual exceptions remain on their teachers.
+ function upgradeChiefs(db){
+  for(const table of db.tables)for(const p of [table,table.backup]){
+   if(!p?.platform||p.platform.chiefGroup)continue;
+   p.platform={...p.platform,chiefGroup:true};
+   if(!p.rules?.length||p.rules.some(r=>r.by==='chief'))continue;
+   const source=p.platform.summary.find(([title])=>title==='教师不排课')?.[1]||[];
+   const rows=source.filter(s=>s.startsWith('班主任('));
+   if(rows.length!==1)continue;
+   let group;
+   try{group=chiefSource(rows[0])}catch{continue}
+   const members=new Set(group.names);
+   const original=new Set(p.platform.teaching.slice(1).map(r=>r[2]).filter(Boolean));
+   if(!original.size||members.size!==original.size||[...members].some(t=>!original.has(t)))continue;
+   const personal=new Map(p.rules.filter(r=>r.by==='t').map(r=>[r.target,new Set(r.slots)]));
+   const shared=new Set();
+   for(const pos of group.slots){
+    const [d,k]=pos.split('-').map(Number),time=p.days[d-1]?.[k-1];
+    const key=(d-1)+'@'+time;
+    if(time&&group.names.every(t=>personal.get(t)?.has(key)))shared.add(key);
+   }
+   if(!shared.size)continue;
+   p.rules=p.rules.flatMap(r=>{
+    if(r.by!=='t'||!members.has(r.target))return [r];
+    const slots=r.slots.filter(s=>!shared.has(s));
+    return slots.length?[{...r,slots}]:[];
+   });
+   p.rules.push({by:'chief',target:'班主任组',slots:[...shared]});
+  }
+  return db;
+ }
+ function matches(q,r,group){
+  if(r.by==='chief')return !!group?.has(q.t.trim());
+  return r.by==='school'||r.by==='grade'||q[r.by]===r.target;
+ }
+ function restricted(p,q,d,k,group){
   const time=p.days[d][k];
   if(q.period&&q.period!==category(p,d,k))return '不属于'+q.period+'时段';
-  const rule=p.rules?.find(r=>matches(q,r)&&r.slots.includes(d+'@'+time));
-  if(rule)return ({t:'教师',s:'学科',id:'课程',school:'全校',grade:'年级'})[rule.by]+'禁排';
+  const rule=p.rules?.find(r=>matches(q,r,r.by==='chief'?(group||chiefs(p)):null)&&r.slots.includes(d+'@'+time));
+  if(rule)return ({t:'教师',s:'学科',id:'课程',school:'全校',grade:'年级',chief:'班主任组'})[rule.by]+'禁排';
   return '';
  }
  const overlap=(a,b)=>a.slice(0,5)<b.slice(6)&&b.slice(0,5)<a.slice(6);
  const valid=s=>/^(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d$/.test(s)&&s.slice(0,5)<s.slice(6);
  function prepare(tables,rooms,use){
+  const groups=tables.map(chiefs);
   const errors=[], tasks=[], days=[], items=[], pairs=[], counts=new Map();
   const err=x=>errors.push(x);
   for(const [i,p] of tables.entries()){
@@ -134,7 +191,7 @@ function engine(){
    const out=[];
    tables[q.i].days.forEach((slots,d)=>slots.forEach((_,k)=>{
     const list=times(q,d,k);
-    if(list&&!list.some((time,h)=>restricted(tables[q.i],q,d,k+h)||banned(q.ban,d,time)||use&&q.room&&banned(q.room.ban,d,time)))out.push({q,d,k,list});
+    if(list&&!list.some((time,h)=>restricted(tables[q.i],q,d,k+h,groups[q.i])||banned(q.ban,d,time)||use&&q.room&&banned(q.room.ban,d,time)))out.push({q,d,k,list});
    }));
    return out;
   }
@@ -145,7 +202,7 @@ function engine(){
    if(!list)return '时段不在任务范围内';
    for(const time of list){
     const label='第'+(d+1)+'天 '+time+' ';
-    const rule=restricted(tables[q.i],q,d,k+list.indexOf(time));
+    const rule=restricted(tables[q.i],q,d,k+list.indexOf(time),groups[q.i]);
     if(rule)return label+rule;
     if(banned(q.ban,d,time)||use&&q.room&&banned(q.room.ban,d,time))return label+'禁排';
     const shared=[];
@@ -198,13 +255,21 @@ function engine(){
   const {days}=prepare(ps,rooms,use);
   if(days.some(row=>row.some((s,i)=>i&&overlap(s,row[i-1]))))throw Error('作息时段交叠，请先统一各表的节次起止时间');
   const out={id,name,grade:[...new Set(ps.map(p=>p.grade))].join('/'),type:ps.some(p=>p.type==='走班')?'走班':'行政班',days,use,tasks:[],plan:[],mutex:ps.flatMap(p=>p.mutex)};
-  out.rules=[];out.segments={};out.slotNames={};out.customSegments=true;
+  out.rules=[];out.segments={};out.slotNames={};out.customSegments=true;out.teachers={};
+  const chiefSlots=ps.map(p=>(p.rules?.find(r=>r.by==='chief')?.slots||[]).slice().sort());
+  const sameGroupRule=chiefSlots.every(slots=>slots.join()===chiefSlots[0].join());
   ps.forEach((p,i)=>{
+   for(const [c,name] of Object.entries(p.teachers||{})){
+    if(!name)continue;
+    if(Object.hasOwn(out.teachers,c)&&out.teachers[c]!==name)throw Error('同一班级的班主任不一致，请核对 '+c);
+    out.teachers[c]=name;
+   }
+   const group=chiefs(p);
    Object.assign(out.slotNames,p.slotNames);
    p.days.forEach((day,d)=>day.forEach((t,k)=>out.segments[t]=period(p,d,k)));
    for(const r of p.rules||[]){
-    if(r.by==='grade'){
-     for(const q of p.tasks)out.rules.push({...r,by:'id',target:i+'_'+q.id});
+    if(r.by==='grade'||r.by==='chief'&&!sameGroupRule){
+     for(const q of p.tasks)if(matches(q,r,group))out.rules.push({...r,by:'id',target:i+'_'+q.id});
     }else out.rules.push({...r,target:r.by==='id'?i+'_'+r.target:r.target});
    }
    if(p.autoRules){
@@ -243,6 +308,6 @@ function engine(){
    return other;
   };
  }
- return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,matches,restricted,swapper};
+ return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,matches,restricted,swapper};
 }
 if(typeof module!=='undefined'){const core=engine();module.exports={...core,solve:require('./solver')(core)}}

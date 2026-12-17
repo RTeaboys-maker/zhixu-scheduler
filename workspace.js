@@ -31,7 +31,13 @@ function chief(i){
  const c=Books.index(p).classes[i];
  show('班主任 · '+c,field('姓名','chief',p.teachers?.[c]),()=>{
   if(['__proto__','constructor','prototype'].includes(c))throw Error('班级名称无效');
-  change({...p,teachers:{...p.teachers,[c]:val('chief')}});
+  const next={...p,teachers:{...p.teachers,[c]:val('chief')}};
+  const rule=p.rules?.find(r=>r.by==='chief');
+  if(rule&&val('chief')&&!E.chiefs(p).has(val('chief'))){
+   const hits=affectedSlots(next,rule,new Set(rule.slots)).filter(x=>p.tasks.find(q=>q.id===x.id).t.trim()===val('chief'));
+   if(hits.length&&!confirm('新班主任有 '+hits.length+' 项安排与班主任组禁排冲突，其中 '+hits.filter(x=>x.lock).length+' 项已固定。保留原安排并作为草稿保存，稍后在「统计与校验」处理？'))return false;
+  }
+  change(next,'已更新班主任组');
  });
 }
 function planCell(i,j,band){
@@ -161,16 +167,25 @@ function platformView(){
  if(!a)return '';
  const rows=a.summary.map(([name,values])=>'<details><summary>'+esc(name)+' · '+values.length+' 条</summary><pre>'+esc(values.join('\n'))+'</pre></details>').join('');
  const plan=a.teaching.map(r=>row(...r.map(esc))).join('');
- return '<div class="card"><h2>平台导入核对</h2><p>按原表节序导入，第 1 节为早自习，其余上午、下午、晚上各 4 节。钟点暂用模板。任务课时依据本表实排统计，原任教计划单独保留。预排草稿独立锁定。</p>'+
+ return '<details class="card"><summary>平台导入核对 · 导入时有 '+a.notes.length+' 条未匹配规则</summary><p>按原表节序导入，第 1 节为早自习，其余上午、下午、晚上各 4 节。钟点暂用模板。任务课时依据本表实排统计，原任教计划单独保留。预排草稿独立锁定。</p>'+
   '<p>导入时的自动排课规则为同一时段内每班各科至少满足指定次数的两节连排，合班按两门课较少的课时数同步。手工调课不强制这两类规则。</p>'+
   '<h3>导入时未匹配的规则</h3><pre>'+esc(a.notes.join('\n')||'无')+'</pre>'+
   '<details><summary>原始规则汇总 · '+esc(a.sourceId)+'</summary>'+rows+'</details>'+
-  '<details><summary>平台原始任教计划</summary><section><table><tbody>'+plan+'</tbody></table></section></details></div>';
+  '<details><summary>平台原始任教计划</summary><section><table><tbody>'+plan+'</tbody></table></section></details></details>';
+}
+function groupPanel(group,classes){
+ const roster=[...group].map(([name,cs])=>'<span class="chief-member">'+esc(name)+'<small>'+esc(cs.map(c=>/班$/.test(c)?c:c+'班').join('、'))+'</small></span>').join('');
+ const missing=classes.filter(c=>!p.teachers?.[c]?.trim());
+ const info=missing.length?'<p class="warning">未填班主任的班级　'+esc(missing.join('、'))+'</p>':'';
+ return '<div class="card chief-panel"><div class="row"><h2 class="grow">班主任组 · '+group.size+' 人</h2>'+
+  btn('在任教计划中修改','editChiefs()','link')+'</div>'+
+  '<p>成员来自本表任教计划。禁排适用于组员在本表所教的所有班级，与个人禁排同时生效。</p>'+
+  (roster?'<div class="row chief-members">'+roster+'</div>':'<p>暂无成员。导入含班主任的教学计划，或在任教计划中填写班主任后自动加入。</p>')+info+'</div>';
 }
 function rulesView(){
- const {axis,slots,staff}=Books.index(p);
+ const {axis,slots,staff,classes}=Books.index(p),group=E.chiefs(p),isGroup=kind==='chief';
  const targets=(p.rules||[]).filter(r=>r.by===kind).map(r=>r.target);
- const items=kind==='t'?unique([...staff,...targets]):kind==='s'?unique([...p.tasks.map(q=>q.s),...targets]):
+ const items=isGroup?['班主任组']:kind==='t'?unique([...staff,...targets]):kind==='s'?unique([...p.tasks.map(q=>q.s),...targets]):
   kind==='school'?['全校']:kind==='grade'?[targets[0]||p.grade+'级']:p.tasks.map(q=>q.id);
  const label=v=>{
   const q=p.tasks.find(q=>q.id===v);
@@ -180,11 +195,11 @@ function rulesView(){
  const fixed=kind==='fixed';
  const old=(p.rules||[]).find(r=>r.by===kind&&r.target===item);
  draft=new Set(old?.slots);
- const titles={t:'教师禁排',s:'学科禁排',id:'课程禁排',school:'全校禁排',grade:'年级禁排',fixed:'固定课程'};
- const controls=Object.entries(titles).map(([v,n])=>btn(n,`switchRule('${v}')`,kind===v?'selected':'')).join('');
+ const titles={t:'教师禁排',chief:'班主任组禁排',s:'学科禁排',id:'课程禁排',school:'全校禁排',grade:'年级禁排',fixed:'固定课程'};
+ const controls=Object.entries(titles).map(([v,n])=>btn(v==='chief'?'班主任组（'+group.size+'）':n,`switchRule('${v}')`,kind===v?'selected':'')).join('');
  const active=p.plan.filter(x=>x.lock);
  const hasTask=(d,k)=>p.plan.some(x=>x.id===item&&x.d===d&&x.k===k);
- const matrix=axis.map(a=>'<tr><th>'+esc(a.label)+'</th>'+slots.map((day,d)=>{
+ const matrix=axis.map((a,i)=>'<tr><th>'+(isGroup?btn(esc(a.label)+' · 整行','markChiefRow('+i+')','link'):esc(a.label))+'</th>'+slots.map((day,d)=>{
   const x=day.find(z=>z.label===a.label);
   if(!x)return '<td>—</td>';
   const set=fixed?active.some(y=>y.id===item&&y.d===d&&y.k===x.k):draft.has(d+'@'+x.time);
@@ -192,7 +207,28 @@ function rulesView(){
  }).join('')+'</tr>').join('');
  const summary=(p.rules||[]).map((r,i)=>row(titles[r.by],esc(r.by==='id'?labelFor(r.target):r.target),r.slots.length+' 个时段',btn('查看',`inspectRule(${i})`,'link')));
  for(const x of active)summary.push(row('固定课程',esc(labelFor(x.id)),'第 '+(x.d+1)+' 天 '+p.days[x.d][x.k],btn('解锁',`unlockAt(${p.plan.indexOf(x)})`,'link')));
- return `<div class="tabs row">${controls}</div><br><div class="row"><select data-change="item">${items.map(v=>`<option value="${esc(v)}" ${v===item?'selected':''}>${esc(label(v))}</option>`).join('')}</select>${fixed?'':btn('保存禁排','saveRules()','primary')}</div><p>${fixed?'点击格子立即固定或解锁。若已排满，先选中一节原课撤回再固定。':'点击切换禁排时段，保存后生效。修改选项前请先保存。'}</p><section><table class="rules"><thead><tr><th>节次</th>${slots.map((_,i)=>`<th>第 ${i+1} 天</th>`).join('')}</tr></thead><tbody>${matrix}</tbody></table></section><h2>规则汇总</h2>`+table('类型 对象 范围 操作',summary);
+ const target=isGroup?'<strong class="grow" id="chiefCount">班主任组不排课 · '+draft.size+' 个时段</strong>'+btn('清空选择','clearChiefSlots()'):
+  `<select data-change="item">${items.map(v=>`<option value="${esc(v)}" ${v===item?'selected':''}>${esc(label(v))}</option>`).join('')}</select>`;
+ const help=fixed?'点击格子立即固定或解锁。若已排满，先选中一节原课撤回再固定。':isGroup?'点击单格切换禁排，点击左侧节次可整行选择或取消。保存后生效。':'点击切换禁排时段，保存后生效。修改选项前请先保存。';
+ return `<div class="tabs row">${controls}</div>${isGroup?groupPanel(group,classes):'<br>'}<div class="row">${target}${fixed?'':btn(isGroup?'保存班主任组禁排':'保存禁排','saveRules()','primary')}</div><p>${help}</p><section><table class="rules"><thead><tr><th>节次</th>${slots.map((_,i)=>`<th>第 ${i+1} 天</th>`).join('')}</tr></thead><tbody>${matrix}</tbody></table></section><h2>规则汇总</h2>`+table('类型 对象 范围 操作',summary);
+}
+function updateChiefCount(){
+ if($('chiefCount'))$('chiefCount').textContent='班主任组不排课 · '+draft.size+' 个时段';
+}
+function markChiefRow(i){
+ if(kind!=='chief')return;
+ const {axis,slots}=Books.index(p);
+ const cells=slots.flat().filter(x=>x.key===axis[i].key);
+ const select=cells.some(x=>!draft.has(x.d+'@'+x.time));
+ for(const {d,k,time} of cells)if(draft.has(d+'@'+time)!==select)mark(document.querySelector('[data-slot="'+d+','+k+'"]'),d,k);
+}
+function clearChiefSlots(){
+ if(kind!=='chief')return;
+ draft.clear();
+ for(const node of document.querySelectorAll('.rules [data-slot].marked')){
+  node.classList.remove('marked');node.textContent='＋';
+ }
+ updateChiefCount();
 }
 function labelFor(id){const q=p.tasks.find(a=>a.id===id);return q?[q.c,q.s,q.t,q.period].join(' '):'已移除'}
 function inspectRule(i){const r=p.rules[i];kind=r.by;item=r.target;render()}
@@ -209,15 +245,23 @@ function mark(node,d,k){
  const key=d+'@'+p.days[d][k];
  if(draft.has(key))draft.delete(key);else draft.add(key);
  node.classList.toggle('marked',draft.has(key));node.textContent=draft.has(key)?'禁排':'＋';
+ if(kind==='chief')updateChiefCount();
+}
+function affectedSlots(table,rule,slots){
+ const group=E.chiefs(table),tasks=new Map(table.tasks.map(q=>[q.id,q]));
+ return table.plan.filter(x=>{
+  const q=tasks.get(x.id);
+  return E.matches(q,rule,group)&&table.days[x.d].slice(x.k,x.k+q.b).some(time=>slots.has(x.d+'@'+time));
+ });
 }
 function saveRules(){
  if(!item)return;
+ const old=new Set(p.rules?.find(r=>r.by===kind&&r.target===item)?.slots);
+ const added=new Set([...draft].filter(key=>!old.has(key)));
+ if(!added.size&&draft.size===old.size)return toast('禁排时段没有变化');
  const rules=(p.rules||[]).filter(r=>r.by!==kind||r.target!==item);
  if(draft.size)rules.push({by:kind,target:item,slots:[...draft]});
- const affected=p.plan.filter(x=>{
-  const q=p.tasks.find(a=>a.id===x.id);
-  return E.matches(q,{by:kind,target:item})&&p.days[x.d].slice(x.k,x.k+q.b).some(time=>draft.has(x.d+'@'+time));
- });
+ const affected=affectedSlots(p,{by:kind,target:item},added);
  if(affected.some(x=>x.lock))return report('所选时段已有固定课程，请先解锁或修改禁排时段。');
  if(affected.length&&!confirm('有 '+affected.length+' 项安排违反新规则，保存后这些安排将撤回待排区。继续？'))return;
  change({...p,rules,plan:p.plan.filter(x=>!affected.includes(x))});
@@ -281,7 +325,8 @@ function importPanel(total){
    if(!form.isConnected||!modal.open)return;
    a.id=uid();a.name=name;
    const check=audit(a),index=Books.index(a);
-   const summary=`${a.classes.length} 个班 · ${index.staff.length} 位教师 · ${a.days.length} 天循环\n${a.tasks.length} 项任务 · 计划 ${a.tasks.reduce((n,q)=>n+q.n,0)} 节 · 已排 ${a.plan.length} 节\n${extra}\n${check.errors.slice(0,8).join('\n')}`;
+   const groupInfo=total?'':'班主任组 '+E.chiefs(a).size+' 人 · '+a.classes.filter(c=>!a.teachers[c]).length+' 个班未填班主任\n';
+   const summary=`${a.classes.length} 个班 · ${index.staff.length} 位教师 · ${a.days.length} 天循环\n${groupInfo}${a.tasks.length} 项任务 · 计划 ${a.tasks.reduce((n,q)=>n+q.n,0)} 节 · 已排 ${a.plan.length} 节\n${extra}\n${check.errors.slice(0,8).join('\n')}`;
    show('确认导入 · '+name,`<pre>${esc(summary)}</pre>`+table('班级 学科 教师 类型 课时',a.tasks.slice(0,6).map(q=>row(esc(q.c),esc(q.s),esc(q.t||'—'),q.period||'全部',q.n))),()=>{
     db.tables.push(a);db.current=a.id;view=4;who='';page=total?1:2;item='';save('已导入新课表');
    },check.errors.length?'作为草稿导入':'确认导入');

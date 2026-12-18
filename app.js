@@ -71,7 +71,7 @@ function render(){
  }else if(page===2){
  html=header('任教计划','每班一行，课时按整个循环统计。点击科目下的教师或课时可编辑任务。',btn('下载模板','excelOut("template")')+btn('导入教学计划','importPanel(false)','primary')+btn('批量录入','batch()')+btn('＋ 添加任务','task(-1)','primary'))+planTabs()+(byClassPlan?classPlan():table('班级 科目 教师 已排/计划 连排 场地 来源 操作',p.tasks.map((q,i)=>row(esc(q.c),esc(q.s),esc(q.t),done(q)+' / '+q.n,q.b+' 节',esc(q.r||'—'),esc(q.period||q.source||'本表'),btn('编辑',`task(${i})`,'link')+btn('预排',`manual(${i})`,'link')+btn('移除',`removeTask(${i})`,'link')))));
  }else if(page===3){
- html=header('作息与规则','禁排、合班、连排和指定场地在任教计划中设置。',btn('添加固定课','fixedPanel()','primary')+btn('早读日期','readingPanel()')+btn('节次名称','slotNames()')+btn('时段分类','segments()')+btn('教师互斥','mutex()')+btn('编辑周期作息','editTable('+db.tables.indexOf(p)+')','primary'))+platformView()+rulesView()+table('循环日 时段',p.days.map((a,d)=>row('第 '+(d+1)+' 天',esc(a.join('　')))))+`<div class="card">互斥教师　${esc(p.mutex.map(a=>a.join(' / ')).join('、')||'未设置')}</div>`;
+ html=header('作息与规则','按班级、教师、学科或课程设置禁排。合班、连排和指定场地在任教计划中设置。',btn('添加固定课','fixedPanel()','primary')+btn('早读日期','readingPanel()')+btn('节次名称','slotNames()')+btn('时段分类','segments()')+btn('教师互斥','mutex()')+btn('编辑周期作息','editTable('+db.tables.indexOf(p)+')','primary'))+platformView()+rulesView()+table('循环日 时段',p.days.map((a,d)=>row('第 '+(d+1)+' 天',esc(a.join('　')))))+`<div class="card">互斥教师　${esc(p.mutex.map(a=>a.join(' / ')).join('、')||'未设置')}</div>`;
  }else if(page===4){
  html=header('场地管理','场地由全部课表共享。每次排课可单独选择是否考虑场地。',btn('＋ 添加场地','room(-1)','primary'))+table('名称 人数容量 同时班数 适用科目 禁排 状态 操作',db.rooms.map((r,i)=>row(esc(r.name),r.cap,r.limit,esc(r.subjects||'不限'),esc(r.ban||'—'),r.on?'可用':'停用',btn('编辑',`room(${i})`,'link'))));
  }else{

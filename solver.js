@@ -1,5 +1,5 @@
 'use strict';
-function makeSolver({prepare,audit,period,scoped,category,periods,allocation,readingReport},matchClasses){
+function makeSolver({prepare,audit,period,scoped,category,periods,allocation,readingReport,classBanIssues},matchClasses){
  // Optimize only within each class and time band. A swap can change
  // the order of a day without changing the weekly subject totals.
  function compact(tables,rooms,use,end,report){
@@ -158,14 +158,14 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
    progress({stage,placed,peak,total,elapsed:now-start,task:q?{c:q.c,s:q.s,t:q.t}:null,...extra});
   }
   report('检查规则',0,null);
-  const morningErrors=[];
+  const ruleErrors=tables.flatMap(p=>classBanIssues(p));
   for(const p of tables)if(p.readingDays?.length){
    for(const v of readingReport(p))if(v.target!==p.readingDays.length)
-    morningErrors.push(v.c+' 班需早读 '+p.readingDays.length+' 节，任教计划为 '+v.target+' 节，请核对早读课时');
+    ruleErrors.push(v.c+' 班需早读 '+p.readingDays.length+' 节，任教计划为 '+v.target+' 节，请核对早读课时');
    for(const d of p.readingDays)if(!p.days[d].some((_,k)=>period(p,d,k)==='早读'))
-    morningErrors.push('第 '+(d+1)+' 天作息没有早读时段');
+    ruleErrors.push('第 '+(d+1)+' 天作息没有早读时段');
   }
-  if(morningErrors.length)return {errors:morningErrors};
+  if(ruleErrors.length)return {errors:ruleErrors};
   const base=tables.map(p=>({...p,plan:p.plan.filter(x=>x.lock)}));
   const {tasks,counts,errors,choices,check,put,used,actual}=prepare(base,rooms,use);
   const locked=tasks.reduce((n,q)=>n+counts.get(q),0);

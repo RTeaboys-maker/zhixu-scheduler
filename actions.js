@@ -4,7 +4,7 @@ const actions={
   go,backup,restore,print:()=>window.print(),openTable,manage,editTable,importPanel,run,exportPanel,
   excelOut,batch,task,manual,removeTask,segments,mutex,room,extend,toggle,withdraw,clearFree,
   undo,inspectRule,unlockAt,saveRules,csv,slotNames,planCell,chief,
-  markChiefRow,clearChiefSlots,
+  markRuleLine,clearRuleSlots,
   lockLine,fixedPanel,readingPanel,
   fixedClasses(select){modal.querySelectorAll('[name="fixedClass"]').forEach(el=>el.checked=select)},
   editChiefs(){byClassPlan=true;go(2)},

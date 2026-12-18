@@ -85,12 +85,14 @@ function validateWorkspace(db, E) {
     if(p.rules!==undefined){
       ensure(list(p.rules,10000));
       ensure(p.rules.filter(r=>r?.by==='chief').length<=1,'班主任组禁排重复');
+      ensure(unique(p.rules.filter(r=>r?.by==='c'),'target'),'班级禁排重复');
       for(const r of p.rules){
         fields(r,'by target slots');
-        ensure(['s','t','id','school','grade','chief'].includes(r.by)&&str(r.target)&&(r.by!=='chief'||r.target==='班主任组')&&strings(r.slots,18000)&&r.slots.every(s=>{
+        ensure(['s','t','c','id','school','grade','chief'].includes(r.by)&&str(r.target)&&(r.by!=='chief'||r.target==='班主任组')&&strings(r.slots,18000)&&r.slots.every(s=>{
           const [day,time]=s.split('@');
           return /^\d+$/.test(day)&&p.days[day]?.includes(time)&&s===day+'@'+time;
         }),'禁排规则无效');
+        if(r.by==='c')ensure(E.split(r.target).length===1&&E.split(r.target)[0]===r.target,'班级禁排须指定一个班级');
       }
     }
     for(const x of p.plan){

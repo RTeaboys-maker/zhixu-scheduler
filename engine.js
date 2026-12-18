@@ -185,8 +185,47 @@ function engine(){
   }
   return db;
  }
+ // Check the shared class budget before searching. Each individual subject
+ // may have enough options even if the class as a whole has too few.
+ function classBanIssues(p,only){
+  const errors=[];
+  const bans=new Map((p.rules||[]).filter(r=>r.by==='c'&&(!only||only===r.target)).map(r=>[r.target,r.slots]));
+  if(!bans.size)return errors;
+  const common=new Set(p.rules.filter(r=>r.by==='school'||r.by==='grade').flatMap(r=>r.slots));
+  const demand=new Map();
+  let inferred;
+  for(const q of p.tasks)for(const c of split(q.c)){
+   if(!bans.has(c))continue;
+   if(!demand.has(c))demand.set(c,[0,0,0,0]);
+   const needs=demand.get(c);
+   needs[3]+=q.n;
+   const hours=q.hours||(!q.period&&q.b===1&&p.readingDays?.length&&(inferred??=allocation(p)).get(q.id));
+   if(hours)hours.forEach((n,j)=>needs[j]+=n);
+   else if(q.period)needs[periods.indexOf(q.period)]+=q.n;
+  }
+  for(const [c,needs] of demand){
+   const blocked=new Set(bans.get(c)),free=[0,0,0,0],missed=[];
+   for(const [d,day] of p.days.entries()){
+    const before=free[0],required=p.readingDays?.includes(d);
+    for(const [k,time] of day.entries()){
+     const key=d+'@'+time,band=periods.indexOf(category(p,d,k));
+     if(blocked.has(key)||common.has(key)||band===0&&p.readingDays?.length&&!required)continue;
+     free[band]++;free[3]++;
+    }
+    if(required&&free[0]===before)missed.push(d+1);
+   }
+   const label=p.name+' · '+(/^\d+$/.test(c)?c+'班':c)+' 设置班级禁排后';
+   if(missed.length)errors.push(label+'，第 '+missed.join('、')+' 天没有可用早读时段，请核对禁排和早读日期');
+   else{
+    const j=needs.findIndex((n,i)=>n>free[i]);
+    if(j>=0)errors.push(label+'，'+(periods[j]||'全部时段')+'需 '+needs[j]+' 节，仅剩 '+free[j]+' 个可用位置，请调整禁排或任教计划');
+   }
+  }
+  return errors;
+ }
  function matches(q,r,group){
   if(r.by==='chief')return !!group?.has(q.t.trim());
+  if(r.by==='c')return (q.groups||split(q.c)).includes(r.target);
   return r.by==='school'||r.by==='grade'||q[r.by]===r.target;
  }
  function restricted(p,q,d,k,group){
@@ -194,7 +233,7 @@ function engine(){
   if(p.readingDays?.length&&period(p,d,k)==='早读'&&!p.readingDays.includes(d))return '当日不排早读';
   if(q.period&&q.period!==category(p,d,k))return '不属于'+q.period+'时段';
   const rule=p.rules?.find(r=>matches(q,r,r.by==='chief'?(group||chiefs(p)):null)&&r.slots.includes(d+'@'+time));
-  if(rule)return ({t:'教师',s:'学科',id:'课程',school:'全校',grade:'年级',chief:'班主任组'})[rule.by]+'禁排';
+  if(rule)return ({t:'教师',c:'班级',s:'学科',id:'课程',school:'全校',grade:'年级',chief:'班主任组'})[rule.by]+'禁排';
   return '';
  }
  const overlap=(a,b)=>a.slice(0,5)<b.slice(6)&&b.slice(0,5)<a.slice(6);
@@ -436,8 +475,8 @@ function engine(){
   // Recheck against all placements, excluding only the entry itself. This
   // marks both parties to a clash regardless of their order in the plan.
   const issues=state.items.map(x=>state.check(x,new Set([x]))||state.roomErrors.get(x.q)||'');
-  function empty(d,k,t='',r=''){
-   const why=restricted(p,{t},d,k,group);
+  function empty(d,k,t='',r='',c=''){
+   const why=restricted(p,{t,c},d,k,group);
    if(why)return why;
    if(p.use&&r){
     const room=rooms.find(a=>a.name===r);
@@ -464,6 +503,6 @@ function engine(){
    return other;
   };
  }
- return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,matches,restricted,swapper,boardStatus,fixActivities};
+ return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,classBanIssues,matches,restricted,swapper,boardStatus,fixActivities};
 }
 if(typeof module!=='undefined'){const core=engine();module.exports={...core,solve:require('./solver')(core)}}

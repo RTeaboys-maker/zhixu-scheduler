@@ -46,6 +46,21 @@ test('独立排课可不限时，重登后读取结果、取消且不改动原�
  assert.equal((await srv.api('/api/solve/status','GET',null,b)).status,404);
  assert.equal((await srv.api('/api/state','GET',null,b)).value.version,1);
 });
+test('服务端保存和读取班级禁排，单排早读时避开该班禁排日',async t=>{
+ const srv=await launch(':memory:');t.after(srv.close);
+ const auth=(await srv.api('/api/setup','POST',{name:'admin',password:secret(),ticket:srv.ticket})).session;
+ const {state,version}=(await srv.api('/api/state','GET',null,auth)).value;
+ const p=state.tables.find(t=>t.id==='am'),c=p.tasks[0].c;
+ p.plan=[];p.enabled=false;
+ p.rules=[{by:'c',target:c,slots:[0,1].map(d=>d+'@'+p.days[d][0])}];
+ assert.equal((await srv.api('/api/state','PUT',{state,version},auth)).status,200);
+ const saved=(await srv.api('/api/state','GET',null,auth)).value;
+ assert.deepEqual(saved.state.tables.find(t=>t.id===p.id).rules,p.rules);
+ const result=await srv.api('/api/solve','POST',{version:saved.version,ids:[p.id],scope:'早自习',seconds:2,use:false},auth);
+ assert.equal(result.status,200);
+ const ids=new Set(p.tasks.filter(q=>q.c===c).map(q=>q.id));
+ assert.deepEqual(result.value.best[0].plan.filter(x=>ids.has(x.id)).map(x=>x.d).sort(),[2,3,4]);
+});
 test('服务端会话、数据边界和 SQLite 持久化',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'zhixu-test-'));
  const file=path.join(dir,'test.sqlite'),account={name:'admin',password:secret()};

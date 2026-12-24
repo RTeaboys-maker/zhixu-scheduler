@@ -1,12 +1,113 @@
 
 const {test}=require('node:test'),assert=require('node:assert/strict'),X=require('@e965/xlsx'),Excel=require('./xlsx-output'),E=require('./engine');
 const B=require('./books')(E,X,Excel);
+const transferRules=require('./rule-import'),validateWorkspace=require('./validation');
 function sample(){
  const days=[['07:10-07:40','08:00-08:45','08:55-09:40','19:00-19:45']];
  const tasks=['语文','数学','物理','活动'].map((s,i)=>({id:'q'+i,c:'01',t:['甲','乙','丙',''][i],s,b:1,n:1,activity:i===3}));
  const plan=tasks.map((q,k)=>({id:q.id,d:0,k,lock:false}));
  return {days,tasks,plan,grade:'2025',name:'示例',mutex:[],use:false};
 }
+function importSample(id){
+ return {...sample(),id,type:'行政班',name:id};
+}
+test('跨表导入按班号和节次合并禁排，不用来源编号覆盖任务，预览不改两张表',()=>{
+ const a=importSample('from'),b=importSample('to');
+ a.days.push([...a.days[0]]);
+ a.tasks[1].id='src';a.plan[1].id='src';a.tasks[1].period='正课';
+ a.rules=[
+  {by:'id',target:'src',slots:['0@08:00-08:45','0@07:10-07:40','1@08:00-08:45']},
+  {by:'c',target:'01',slots:['0@08:55-09:40']},
+  {by:'s',target:'语文',slots:['0@19:00-19:45']},
+  {by:'t',target:'无对应教师',slots:['0@19:00-19:45']}
+ ];
+ b.days[0][1]='08:05-08:50';b.slotNames={'上午1':'晨间第一节'};
+ for(const q of b.tasks)q.c='1班';
+ b.rules=[{by:'c',target:'1班',slots:['0@19:00-19:45']}];
+ const original=structuredClone([a,b]),types=['id','c','t'];
+ const {next,skipped,affected,added}=transferRules(E,a,b,[],types);
+ assert.deepEqual([a,b],original);assert.equal(added.length,2);
+ assert.match(skipped.join(),/缺少第 2 天/);assert.match(skipped.join(),/无对应教师/);
+ assert.deepEqual(next.rules,[
+  {by:'c',target:'1班',slots:['0@19:00-19:45','0@08:55-09:40']},
+  {by:'id',target:'q1',slots:['0@08:05-08:50']}
+ ]);
+ assert.deepEqual(affected.map(x=>x.id),['q1','q2']);
+ assert.equal(E.restricted(next,next.tasks[1],0,1),'课程禁排');
+ validateWorkspace({tables:[a,next],rooms:[],current:b.id},E);
+ assert.deepEqual(transferRules(E,a,next,[],types).added,[]);
+ assert.throws(()=>transferRules(E,b,b,[],types),/请选择另一张/);
+});
+test('跨表导入拒绝不同教师的同号课程和含糊班名，任务禁排按目标作息约束自动排课',()=>{
+ const a=importSample('a'),b=importSample('b');
+ a.tasks[0].t='丁';a.tasks[1].ban='*@08:00-08:45';
+ a.rules=[{by:'id',target:'q0',slots:['0@08:55-09:40']},{by:'c',target:'1',slots:['0@08:55-09:40']}];
+ b.classes=['01','1班'];b.days[0][1]='08:05-08:50';
+ const {next,added,skipped}=transferRules(E,a,b,[],['id','c']);
+ assert.equal(added.length,1);assert.equal(skipped.length,2);
+ assert.deepEqual(next.rules,[{by:'id',target:'q1',slots:['0@08:05-08:50']}]);
+ const result=E.solve([next],[],false,1000);
+ assert.ok(result.best,result.errors.join());
+ assert.notEqual(result.best[0].plan.find(v=>v.id==='q1').k,1);
+ assert.ok(E.audit(result.best,[],false).ok);
+});
+test('禁排和教师互斥避开锁定课，组禁排使用目标表班主任且只撤回未锁定项',()=>{
+ const a=importSample('a'),b=importSample('b');
+ a.teachers={'01':'甲'};b.teachers={'01':'乙'};
+ a.rules=[
+  {by:'chief',target:'班主任组',slots:['0@08:00-08:45']},
+  {by:'school',target:'全校',slots:['0@07:10-07:40','0@19:00-19:45']},
+  {by:'grade',target:'旧年级',slots:['0@07:10-07:40']},
+  {by:'s',target:'语文',slots:['0@07:10-07:40']}
+ ];
+ a.mutex=[['甲','丙'],['丙','甲']];b.tasks[2].c='02';b.plan[2].k=0;
+ b.plan[0].lock=b.plan[2].lock=true;
+ const types=['school','grade','s','chief','mutex'];
+ const r=transferRules(E,a,b,[],types);
+ assert.equal(r.skipped.length,4);assert.equal(r.next.mutex.length,0);
+ assert.deepEqual(r.affected.map(x=>x.id),['q1','q3']);
+ assert.deepEqual(r.next.rules[1].slots,['0@19:00-19:45']);
+ b.plan[2].lock=false;
+ const m=transferRules(E,a,b,[],['mutex']);
+ assert.deepEqual(m.next.mutex,[['甲','丙']]);assert.deepEqual(m.affected,[b.plan[2]]);
+ assert.deepEqual(transferRules(E,a,m.next,[],['mutex']).added,[]);
+});
+test('早读日期、双连排与同步课跨表匹配，保留本表的明确设置',()=>{
+ const a=importSample('a'),b=importSample('b');
+ a.readingDays=[0];a.autoRules={doubles:[{s:'数学',n:1}],pairs:[[{c:'01',s:'数学'},{c:'02',s:'物理'}]]};
+ b.tasks[2].c='2班';b.tasks[1].n=2;b.tasks[3].period='晚自习';b.plan=[];
+ b.tasks[0].period='早自习';b.tasks.push({...b.tasks[0],id:'q4',c:'2班',t:'戊'});
+ const types=['reading','doubles','pairs'],{next,added}=transferRules(E,a,b,[],types);
+ assert.equal(added.length,3);assert.deepEqual(next.readingDays,[0]);
+ assert.equal(next.autoRules.pairs[0][1].c,'2班');
+ validateWorkspace({tables:[a,next],rooms:[],current:b.id},E);
+ assert.deepEqual(transferRules(E,a,next,[],types).added,[]);
+ const result=E.solve([next],[],false,1000);
+ assert.ok(result.best,result.errors.join());
+ const times=id=>result.best[0].plan.filter(v=>v.id===id).map(v=>v.k);
+ assert.deepEqual(times('q1').sort(),[1,2]);assert.ok(times('q1').includes(times('q2')[0]));
+ assert.equal(E.audit(result.best,[],false).ok,true);
+ b.readingDays=[];b.autoRules={doubles:[{s:'数学',n:2}],pairs:[]};
+ const again=transferRules(E,a,b,[],types);
+ assert.equal(again.skipped.length,2);assert.deepEqual(again.next.readingDays,[]);
+ assert.equal(again.next.autoRules.doubles[0].n,2);
+});
+test('按需导入固定课程，禁止超排、覆盖其他课程或越过目标表禁排',()=>{
+ const a=importSample('a'),b=importSample('b');
+ for(const x of a.plan)x.lock=true;
+ b.plan=[b.plan[0],{...b.plan[1],k:2}];
+ b.rules=[{by:'school',target:'全校',slots:['0@19:00-19:45']}];
+ assert.deepEqual(transferRules(E,a,b,[],['school']).next.plan,b.plan);
+ const result=transferRules(E,a,b,[],['fixed']);
+ assert.equal(result.added.length,1);assert.equal(result.next.plan.length,2);
+ assert.equal(result.next.plan[0].lock,true);assert.equal(b.plan[0].lock,false);
+ for(const why of ['已排满','班级冲突','全校禁排'])assert.ok(result.skipped.join().includes(why));
+ b.plan=[];b.rules=[];
+ const r=transferRules(E,a,b,[],['fixed']);
+ assert.equal(r.added.length,4);assert.ok(r.next.plan.every(x=>x.lock));
+ assert.ok(E.audit([r.next],[],false).ok);
+ assert.deepEqual(transferRules(E,a,r.next,[],['fixed']).added,[]);
+});
 test('禁排矩阵同时限制自动排课与交换的第二端',()=>{
  for(const by of ['t','s','id']){
  const p=sample(),q=p.tasks[2];p.rules=[{by,target:q[by],slots:['0@08:00-08:45']}];
@@ -200,11 +301,13 @@ test('固定课支持自定义活动、多班多节、班主任、禁止覆盖�
 });
 test('离线包初始化、双浮窗及页面切换',()=>{
 const fs=require('node:fs'),vm=require('node:vm');
-const ui={main:{},side:{},modal:{showModal(){},querySelector(){return {}}},board:{scrollTo(){}},floaters:{},notice:{}};
+const ui={main:{},topbar:{},modal:{showModal(){},querySelector(){return {}}},board:{scrollTo(){}},floaters:{},notice:{}};
 const context=vm.createContext({setImmediate,clearImmediate,document:{createElement(){return {}},getElementById:id=>ui[id],addEventListener(){}},localStorage:{getItem(){},setItem(){}},console,structuredClone,TextDecoder,TextEncoder,Blob,URL,setTimeout,clearTimeout,setInterval,clearInterval,queueMicrotask,crypto,atob,btoa});
 context.self=context;context.window=context;
 const run=code=>vm.runInContext(code,context,{displayErrors:false});
 for(const [,code] of fs.readFileSync('排课工作台.html','utf8').matchAll(/<script>([\s\S]*?)<\/script>/g))run(code);
+assert.match(ui.topbar.innerHTML,/致知排课.*主要功能.*离线数据/);
+assert.match(fs.readFileSync('排课工作台.html','utf8'),/rel="icon" href="data:image\/svg\+xml;base64,/);
 
 for(let n=0;n<6;n++){run('go('+n+')');assert.ok(ui.main.innerHTML.length>200)}
 run('go(3);actions.readingPanel()');
@@ -259,11 +362,36 @@ assert.match(ui.main.innerHTML,/data-color="gray"[^>]*年级禁排/);
 assert.match(ui.main.innerHTML,/禁排或冲突/);assert.doesNotMatch(ui.main.innerHTML,/class="green"/);
 run('p.rules=originalRules');
 run('go(3);kind="fixed";render()');assert.match(ui.main.innerHTML,/已排/);
+assert.doesNotMatch(ui.main.innerHTML,/markRuleLine|clearRuleSlots/);
+run('document.querySelector=()=>({classList:{toggle(){}}});document.querySelectorAll=()=>[]');
+for(const type of ['t','chief','c','s','id','school','grade']){
+ run('actions.switchRule("'+type+'")');
+ assert.match(ui.main.innerHTML,/导入其他课表规则/);
+ assert.match(ui.main.innerHTML,/上午1 · 整行/);assert.match(ui.main.innerHTML,/第 1 天 · 全天/);
+ run('actions.markRuleLine("row",0)');assert.equal(run('draft.size'),5);
+ run('actions.markRuleLine("day",0)');assert.equal(run('draft.size'),11);
+ run('actions.markRuleLine("row",0)');assert.equal(run('draft.size'),6);
+ run('actions.markRuleLine("day",0)');assert.equal(run('draft.size'),7);
+ run('actions.markRuleLine("day",0)');assert.equal(run('draft.size'),0);
+ run('actions.markRuleLine("row",1);actions.clearRuleSlots()');assert.equal(run('draft.size'),0);
+}
+run('const donor={...p,id:"donor",name:"来源样表",rules:[{by:"s",target:p.tasks[0].s,slots:["0@"+p.days[0][0]]}],plan:[{id:p.tasks[0].id,d:0,k:0,lock:true}]};db.tables.push(donor);actions.importRules("donor")');
+assert.match(ui.modal.innerHTML,/来源样表/);assert.match(ui.modal.innerHTML,/value="s" checked/);
+assert.doesNotMatch(ui.modal.innerHTML,/value="fixed" checked/);
+ui.ruleSource={value:'donor'};ui.modal.querySelectorAll=()=>[{value:'s'}];
+run('const savedPlan=p.plan;p.plan=[{id:p.tasks[0].id,d:0,k:0}];change=t=>{modified=t};modified=null');
+form.onsubmit({preventDefault(){}});
+assert.match(ui.modal.innerHTML,/核对导入规则/);assert.match(ui.modal.innerHTML,/撤回上述 1 项/);
+assert.equal(run('modified'),null);
+ui.withdrawImport={checked:true};form.onsubmit({preventDefault(){}});
+assert.equal(run('modified.plan.length'),0);assert.equal(run('modified.rules[0].by'),'s');
+assert.equal(run('p.plan.length'),1);assert.equal(run('donor.plan[0].lock'),true);
+run('p.plan=savedPlan;db.tables.pop();change=oldChange');
 run('p.teachers={"01":"甲","02":"甲","03":"乙"};actions.switchRule("chief")');
 assert.match(ui.main.innerHTML,/班主任组 · 2 人/);
 assert.match(ui.main.innerHTML,/01班、02班/);
 assert.match(ui.main.innerHTML,/保存班主任组禁排/);
-run('document.querySelector=()=>({classList:{toggle(){}}});markRuleLine("row",0)');
+run('markRuleLine("row",0)');
 assert.equal(run('draft.size'),5);
 run('markRuleLine("row",0)');assert.equal(run('draft.size'),0);
 run('markRuleLine("row",0);document.querySelectorAll=()=>[];clearRuleSlots()');assert.equal(run('draft.size'),0);

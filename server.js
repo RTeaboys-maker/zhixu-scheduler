@@ -62,8 +62,9 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
   const assets=new Map([
     ['/', ['text/html',read('index.html')]],
     ['/style.css',['text/css',read('style.css')]],
+    ['/logo.svg',['image/svg+xml',read('logo.svg')]],
     ['/login.js',['text/javascript',read('login.js')]],
-    ['/app.bundle.js',['text/javascript',['engine.js','validation.js','xlsx-output.js','books.js','app.js','workspace.js','actions.js','client.js'].map(read).join('\n;\n')]],
+    ['/app.bundle.js',['text/javascript',['engine.js','validation.js','xlsx-output.js','books.js','rule-import.js','app.js','workspace.js','actions.js','client.js'].map(read).join('\n;\n')]],
     ['/sheets.js',['text/javascript',read('node_modules/@e965/xlsx/dist/xlsx.full.min.js')]],
     ['/excel.js',['text/javascript',read('node_modules/fflate/umd/index.js')]]
   ]);
@@ -113,7 +114,7 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
       res.setHeader('Set-Cookie',`${cookie}=${v}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${seconds}`);
     }
     if(method==='GET'&&assets.has(url)){
-      if(!['/','/style.css','/login.js'].includes(url))requireThat(s,401,'请先登录');
+      if(!['/','/style.css','/logo.svg','/login.js'].includes(url))requireThat(s,401,'请先登录');
       const [type,text]=assets.get(url);
       res.writeHead(200,{'Content-Type':type+'; charset=utf-8'});res.end(text);return;
     }

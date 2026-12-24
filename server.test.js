@@ -74,6 +74,11 @@ test('服务端会话、数据边界和 SQLite 持久化',async t=>{
  await t.test('未登录不能读取课表和服务端源码，拒绝跨站写入与无效初始化链接',async()=>{
    const index=await api('/');
    assert.match(index.headers.get('content-security-policy'),/script-src 'self'/);
+   assert.match(index.value,/<title>致知排课<\/title>/);
+   assert.match(index.value,/rel="icon"[^>]+href="\/logo.svg"/);
+   const logo=await api('/logo.svg');
+   assert.equal(logo.status,200);assert.match(logo.headers.get('content-type'),/^image\/svg\+xml/);
+   assert.match(logo.value,/^<svg /);
    assert.equal(index.value.includes(ticket),false);
    assert.equal((await api('/api/state')).status,401);
    assert.equal((await api('/app.bundle.js')).status,401);
@@ -193,7 +198,7 @@ test('服务版页面仅加载授权资源，管理员和只读菜单能正常�
  const viewer=(await api('/api/login','POST',account)).session;
  for(const [session,readonly] of [[admin,false],[viewer,true]]){
    const backend=(await api('/api/state','GET',null,session)).value;
-   const ui={main:{},side:{},modal:{addEventListener(){},showModal(){},querySelector(){return {}}}};
+   const ui={main:{},topbar:{},modal:{addEventListener(){},showModal(){},querySelector(){return {}}}};
    const context=vm.createContext({
      backend,document:{getElementById:id=>ui[id],addEventListener(){},createElement(){return {}}},
      console,structuredClone,Blob,URL,setTimeout,clearTimeout,setInterval,clearInterval,crypto,atob,btoa,
@@ -206,15 +211,21 @@ test('服务版页面仅加载授权资源，管理员和只读菜单能正常�
      assert.equal(response.status,200);run(response.value);
    }
    assert.match(ui.main.innerHTML,/课表工作台/);
-   assert.equal(ui.side.innerHTML.includes('版本与账号管理'),!readonly);
+   assert.match(ui.topbar.innerHTML,/致知排课.*主要功能.*账户与数据/);
+   assert.equal((ui.topbar.innerHTML.match(/data-action="go\(/g)||[]).length,readonly?2:6);
+   assert.equal(ui.topbar.innerHTML.includes('作息与规则'),!readonly);
+   assert.equal(run('typeof transferRules'),'function');
+   assert.equal(ui.topbar.innerHTML.includes('版本与账号管理'),!readonly);
    assert.equal(ui.main.innerHTML.includes('独立排课'),!readonly);
    assert.equal(ui.main.innerHTML.includes('学生'),!readonly);
    assert.throws(()=>run('actionFor("unknown()")'),/未知操作/);
    assert.throws(()=>run('actionFor("editTable(db.tables.indexOf(p))")'));
    for(let i=0;i<6;i++){
      run('go('+i+')');
+     assert.equal((ui.topbar.innerHTML.match(/aria-current="page"/g)||[]).length,1);
+     assert.equal(ui.main.innerHTML.includes('导入其他课表规则'),!readonly&&i===3);
      if(readonly)assert.ok([1,5].includes(run('page')));
-     for(const [,attr] of (ui.side.innerHTML+ui.main.innerHTML).matchAll(/data-action="([^"]*)"/g)){
+     for(const [,attr] of (ui.topbar.innerHTML+ui.main.innerHTML).matchAll(/data-action="([^"]*)"/g)){
        const op=attr.replaceAll('&quot;','"').replaceAll('&#39;',"'");
        assert.equal(typeof run('actionFor('+JSON.stringify(op)+')'),'function');
      }

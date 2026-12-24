@@ -58,9 +58,13 @@ function render(){
  if(readonly&&page!==1&&page!==5)page=1;
  const previous=$('board'),offset=previous?[previous.scrollTop,previous.scrollLeft]:null;
  p=db.tables.find(a=>a.id===db.current)||db.tables[0];
- $('side').innerHTML=`<strong><svg width="33" height="33" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#69deb5"/><path d="M7 9h18L7 23h18M8 16h16" fill="none" stroke="#132942" stroke-width="3"/></svg>知序</strong><b>排课管理</b>`+names.map((n,i)=>readonly&&i!==1&&i!==5?'':btn(icon(paths[i])+n,`go(${i})`,page===i?'active':'')).join('')+(online?accountMenu():'<b>数据维护</b>'+btn('导出全部备份','backup()')+btn('恢复本地备份','restore()')+'<small>离线版 · 0.2<br>仅保存至浏览器，未加密<br>请定期导出备份</small>');
+ const links=names.map((n,i)=>readonly&&i!==1&&i!==5?'':`<button type="button" data-action="go(${i})" ${page===i?'aria-current="page"':''}>${icon(paths[i])}${n}</button>`).join('');
+ const menu=online?accountMenu():'<b>离线数据</b>'+btn('导出全部备份','backup()')+btn('恢复本地备份','restore()')+'<small>数据仅保存在当前浏览器，未加密。请定期备份。</small>';
+ $('topbar').innerHTML='<strong class="brand">致知排课</strong><nav aria-label="主要功能">'+links+'</nav>'+
+  '<details id="accountTools"><summary>'+icon('M20 21v-2a6 6 0 0 0-6-6h-4a6 6 0 0 0-6 6v2 M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0')+
+  '<span>'+(online?'账户与数据':'离线数据')+'</span></summary><div>'+menu+'</div></details>';
  const select=`<select data-change="table">${db.tables.map(a=>`<option ${a===p?'selected':''}>${esc(a.name)}</option>`).join('')}</select>`;
- const top=`<div class="row"><span class="muted grow">教务排课　 /　 ${names[page]}</span>${page!==0&&page!==4?select+result(p):''}</div>`;
+ const top=`<div class="row context"><span class="muted grow">教务排课　/　${names[page]}</span>${page!==0&&page!==4?select+result(p):''}</div>`;
  const header=(title,subtitle,actions)=>`<header><div><h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div><div class="row">${actions}</div></header>`;
  let html='';
  if(page===0){
@@ -71,7 +75,7 @@ function render(){
  }else if(page===2){
  html=header('任教计划','每班一行，课时按整个循环统计。点击科目下的教师或课时可编辑任务。',btn('下载模板','excelOut("template")')+btn('导入教学计划','importPanel(false)','primary')+btn('批量录入','batch()')+btn('＋ 添加任务','task(-1)','primary'))+planTabs()+(byClassPlan?classPlan():table('班级 科目 教师 已排/计划 连排 场地 来源 操作',p.tasks.map((q,i)=>row(esc(q.c),esc(q.s),esc(q.t),done(q)+' / '+q.n,q.b+' 节',esc(q.r||'—'),esc(q.period||q.source||'本表'),btn('编辑',`task(${i})`,'link')+btn('预排',`manual(${i})`,'link')+btn('移除',`removeTask(${i})`,'link')))));
  }else if(page===3){
- html=header('作息与规则','按班级、教师、学科或课程设置禁排。合班、连排和指定场地在任教计划中设置。',btn('添加固定课','fixedPanel()','primary')+btn('早读日期','readingPanel()')+btn('节次名称','slotNames()')+btn('时段分类','segments()')+btn('教师互斥','mutex()')+btn('编辑周期作息','editTable('+db.tables.indexOf(p)+')','primary'))+platformView()+rulesView()+table('循环日 时段',p.days.map((a,d)=>row('第 '+(d+1)+' 天',esc(a.join('　')))))+`<div class="card">互斥教师　${esc(p.mutex.map(a=>a.join(' / ')).join('、')||'未设置')}</div>`;
+ html=header('作息与规则','按班级、教师、学科或课程设置禁排。合班、连排和指定场地在任教计划中设置。',btn('导入其他课表规则','importRules()','primary')+btn('添加固定课','fixedPanel()','primary')+btn('早读日期','readingPanel()')+btn('节次名称','slotNames()')+btn('时段分类','segments()')+btn('教师互斥','mutex()')+btn('编辑周期作息','editTable('+db.tables.indexOf(p)+')','primary'))+platformView()+rulesView()+table('循环日 时段',p.days.map((a,d)=>row('第 '+(d+1)+' 天',esc(a.join('　')))))+`<div class="card">互斥教师　${esc(p.mutex.map(a=>a.join(' / ')).join('、')||'未设置')}</div>`;
  }else if(page===4){
  html=header('场地管理','场地由全部课表共享。每次排课可单独选择是否考虑场地。',btn('＋ 添加场地','room(-1)','primary'))+table('名称 人数容量 同时班数 适用科目 禁排 状态 操作',db.rooms.map((r,i)=>row(esc(r.name),r.cap,r.limit,esc(r.subjects||'不限'),esc(r.ban||'—'),r.on?'可用':'停用',btn('编辑',`room(${i})`,'link'))));
  }else{

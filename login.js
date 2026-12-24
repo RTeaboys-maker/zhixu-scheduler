@@ -43,7 +43,7 @@ const backend=(()=>{
       });
     }
     byId('auth').remove();
-    byId('main').hidden=byId('side').hidden=false;
+    byId('main').hidden=byId('topbar').hidden=false;
     let last=Date.now(),checked=last,checking=false;
     for(const evt of ['keydown','pointerdown'])document.addEventListener(evt,()=>last=Date.now());
     async function checkSession(){

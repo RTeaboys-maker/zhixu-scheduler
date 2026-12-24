@@ -265,7 +265,7 @@ function statsView(){
  const {stats,axis}=Books.index(p);
  return '<h2>教师课时分布</h2><p>按循环内每一节实际授课计数，连排逐节计，合班只计一次。</p>'+table('编号 姓名 计划 实排 '+axis.map(a=>esc(a.label).replaceAll(' ','&#32;')).join(' ')+' 每日分布',stats.map((x,i)=>row(i+1,esc(x.t),x.target,x.total,...axis.map(a=>x.dist[a.label]),x.daily.join(' · '))));
 }
-let kind='t',item='',draft;
+let kind='t',item='',draft,ruleGrid;
 function platformView(){
  const a=p.platform;
  if(!a)return '';
@@ -287,9 +287,10 @@ function groupPanel(group,classes){
   (roster?'<div class="row chief-members">'+roster+'</div>':'<p>暂无成员。导入含班主任的教学计划，或在任教计划中填写班主任后自动加入。</p>')+info+'</div>';
 }
 const classLabel=c=>/^\d+$/.test(c)?c+'班':c;
+const ruleNames={t:'教师禁排',chief:'班主任组禁排',c:'班级禁排',s:'学科禁排',id:'课程禁排',school:'全校禁排',grade:'年级禁排',fixed:'固定课程'};
 function rulesView(){
  const {axis,slots,staff,classes}=Books.index(p),group=E.chiefs(p),isGroup=kind==='chief',isClass=kind==='c';
- const bulk=isGroup||isClass;
+ ruleGrid={axis,slots};
  const targets=(p.rules||[]).filter(r=>r.by===kind).map(r=>r.target);
  const items=isGroup?['班主任组']:isClass?unique([...classes,...targets]):kind==='t'?unique([...staff,...targets]):kind==='s'?unique([...p.tasks.map(q=>q.s),...targets]):
   kind==='school'?['全校']:kind==='grade'?[targets[0]||p.grade+'级']:p.tasks.map(q=>q.id);
@@ -302,12 +303,12 @@ function rulesView(){
  const fixed=kind==='fixed';
  const old=(p.rules||[]).find(r=>r.by===kind&&r.target===item);
  draft=new Set(old?.slots);
- const titles={t:'教师禁排',chief:'班主任组禁排',c:'班级禁排',s:'学科禁排',id:'课程禁排',school:'全校禁排',grade:'年级禁排',fixed:'固定课程'};
+ const titles=ruleNames;
  const controls=Object.entries(titles).map(([v,n])=>btn(v==='chief'?'班主任组（'+group.size+'）':n,`switchRule('${v}')`,kind===v?'selected':'')).join('');
  const active=p.plan.filter(x=>x.lock);
  const fixedState=fixed&&item?E.prepare([p],db.rooms,p.use):null;
  const task=fixedState?.tasks.find(q=>q.id===item);
- const matrix=axis.map((a,i)=>'<tr><th>'+(bulk?btn(esc(a.label)+' · 整行',`markRuleLine('row',${i})`,'link'):esc(a.label))+'</th>'+slots.map((day,d)=>{
+ const matrix=axis.map((a,i)=>'<tr><th>'+(fixed?esc(a.label):btn(esc(a.label)+' · 整行',`markRuleLine('row',${i})`,'link'))+'</th>'+slots.map((day,d)=>{
   const x=day.find(z=>z.label===a.label);
   if(!x)return '<td>—</td>';
   const hit=task&&fixedState.items.find(y=>y.id===item&&y.d===d&&y.k===x.k);
@@ -316,33 +317,36 @@ function rulesView(){
   return `<td><button class="mark ${why?'gray':set?'marked':''}" title="${esc(why||x.time)}" data-slot="${d},${x.k}">${set?fixed?'固定':'禁排':hit?'已排':why?'不可排':'＋'}</button></td>`;
  }).join('')+'</tr>').join('');
  const summary=(p.rules||[]).map((r,i)=>row(titles[r.by],esc(r.by==='id'?labelFor(r.target):r.by==='c'?classLabel(r.target):r.target),r.slots.length+' 个时段',btn('查看',`inspectRule(${i})`,'link')));
+ if(p.readingDays?.length)summary.push(row('早读日期','全部班级','第 '+p.readingDays.map(d=>d+1).join('、')+' 天',btn('查看','readingPanel()','link')));
+ for(const pair of p.mutex)summary.push(row('教师互斥',esc(pair.join(' / ')),'整个循环',btn('查看','mutex()','link')));
+ for(const [i,v] of (p.autoRules?.doubles||[]).entries())summary.push(row('双连排',esc(v.s),'自动排课 · 每班至少 '+v.n+' 次',btn('移除',`removeAutoRule("doubles",${i})`,'link')));
+ for(const [i,pair] of (p.autoRules?.pairs||[]).entries())summary.push(row('同步课',esc(pair.map(v=>classLabel(v.c)+' '+v.s).join(' / ')),'自动排课 · 按较少课时同步',btn('移除',`removeAutoRule("pairs",${i})`,'link')));
  for(const x of active)summary.push(row('固定课程',esc(labelFor(x.id)),'第 '+(x.d+1)+' 天 '+p.days[x.d][x.k],btn('解锁',`unlockAt(${p.plan.indexOf(x)})`,'link')));
  const target=isGroup?'':`<select aria-label="${isClass?'选择班级':'选择对象'}" data-change="item">${items.map(v=>`<option value="${esc(v)}" ${v===item?'selected':''}>${esc(label(v))}</option>`).join('')}</select>`;
- const count=bulk?'<strong class="grow" id="ruleCount">'+esc(ruleCount())+'</strong>'+btn('清空选择','clearRuleSlots()'):'';
- const saveButton=fixed?'':btn(bulk?'保存'+titles[kind]:'保存禁排','saveRules()','primary');
+ const count=fixed?'':'<strong class="grow" id="ruleCount">'+esc(ruleCount())+'</strong>'+btn('清空选择','clearRuleSlots()');
+ const saveButton=fixed?'':btn('保存'+titles[kind],'saveRules()','primary');
  const help=fixed?'灰格表示禁排或冲突。点击格子立即固定或解锁。若已排满，先选中一节原课撤回再固定。':
-  isClass?'点击单格、左侧节次或上方日期，选择或取消该班的禁排时段。合班课同样受限。切换班级前请先保存。':
-  isGroup?'点击单格切换禁排，点击左侧节次可整行选择或取消。保存后生效。':'点击切换禁排时段，保存后生效。修改选项前请先保存。';
+  '点击节次选整行，点击日期选整列，再点一次可取消。切换对象前请先保存。'+(isClass?'合班课同样受限。':'');
  const days=slots.map((_,i)=>{
   const day='第 '+(i+1)+' 天';
-  return '<th>'+(isClass?btn(day+' · 全天',`markRuleLine('day',${i})`,'link'):day)+'</th>';
+  return '<th>'+(fixed?day:btn(day+' · 全天',`markRuleLine('day',${i})`,'link'))+'</th>';
  }).join('');
- const editor=isClass&&!items.length?'<p>请先在任教计划中添加或导入班级。</p>':
-  `<div class="row">${target}${count}${saveButton}</div><p>${help}</p><section><table class="rules"><thead><tr><th>节次</th>${days}</tr></thead><tbody>${matrix}</tbody></table></section>`;
+ const editor=!items.length?'<p>请先在任教计划中添加或导入'+(isClass?'班级':'任教任务')+'。</p>':
+  `<div class="row rule-target">${target}${count}${saveButton}</div><p>${help}</p><section class="rule-grid"><table class="rules"><thead><tr><th>节次</th>${days}</tr></thead><tbody>${matrix}</tbody></table></section>`;
  return `<div class="tabs row">${controls}</div>${isGroup?groupPanel(group,classes):'<br>'}${editor}<h2>规则汇总</h2>`+table('类型 对象 范围 操作',summary);
 }
 function ruleCount(){
- return (kind==='chief'?'班主任组':classLabel(item))+'不排课 · '+draft.size+' 个时段';
+ return (kind==='chief'?'班主任组不排课':kind==='c'?classLabel(item)+'不排课':'已选择')+' · '+draft.size+' 个时段';
 }
 function markRuleLine(line,i){
- if(kind!=='chief'&&kind!=='c')return;
- const {axis,slots}=Books.index(p);
+ if(kind==='fixed'||!item)return;
+ const {axis,slots}=ruleGrid;
  const cells=line==='day'?slots[i]:slots.flat().filter(x=>x.key===axis[i].key);
  const select=cells.some(x=>!draft.has(x.d+'@'+x.time));
  for(const {d,k,time} of cells)if(draft.has(d+'@'+time)!==select)mark(document.querySelector('[data-slot="'+d+','+k+'"]'),d,k);
 }
 function clearRuleSlots(){
- if(kind!=='chief'&&kind!=='c')return;
+ if(kind==='fixed'||!item)return;
  draft.clear();
  for(const node of document.querySelectorAll('.rules [data-slot].marked')){
   node.classList.remove('marked');node.textContent='＋';
@@ -351,6 +355,12 @@ function clearRuleSlots(){
 }
 function labelFor(id){const q=p.tasks.find(a=>a.id===id);return q?[q.c,q.s,q.t,q.period].join(' '):'已移除'}
 function inspectRule(i){const r=p.rules[i];kind=r.by;item=r.target;render()}
+function removeAutoRule(type,i){
+ if(readonly||!['doubles','pairs'].includes(type)||!p.autoRules?.[type][i])return;
+ if(!confirm('移除此条'+(type==='doubles'?'双连排':'同步课')+'规则？已有课程位置会保留，当前课表将保存为草稿。'))return;
+ const autoRules={...p.autoRules,[type]:p.autoRules[type].filter((_,j)=>i!==j)};
+ change({...p,autoRules},'已移除自动排课规则');
+}
 function unlockAt(i){const plan=structuredClone(p.plan);plan[i].lock=false;change({...p,plan})}
 function mark(node,d,k){
  if(!item)return toast('请先添加任教任务');
@@ -386,6 +396,63 @@ function saveRules(){
  if(affected.length)warnings.push('有 '+affected.length+' 项安排违反新规则，保存后这些安排将撤回待排区。');
  if(warnings.length&&!confirm(warnings.join('\n')+'\n继续保存？'))return;
  change({...p,rules,plan:p.plan.filter(x=>!affected.includes(x))});
+}
+function availableRules(t){
+ const counts={};
+ for(const r of t.rules||[])if(r.slots.length)counts[r.by]=(counts[r.by]||0)+1;
+ counts.id=(counts.id||0)+t.tasks.filter(q=>q.ban).length;
+ counts.reading=t.readingDays?.length?1:0;
+ counts.mutex=t.mutex.length;counts.fixed=t.plan.filter(x=>x.lock).length;
+ counts.doubles=t.autoRules?.doubles.length;counts.pairs=t.autoRules?.pairs.length;
+ const labels={...ruleNames,reading:'早读日期',mutex:'教师互斥',doubles:'双连排',pairs:'同步课'};
+ return Object.entries(labels).filter(([type])=>counts[type]).map(([type,title])=>({type,title,count:counts[type]}));
+}
+function ruleChoices(t,selectedTypes){
+ return availableRules(t).map(({type,title,count})=>
+  `<label class="row"><input name="ruleType" type="checkbox" value="${type}" ${(selectedTypes?selectedTypes.includes(type):type!=='fixed')?'checked':''}>${title}（${count}）</label>`
+ ).join('')||'<p>这张课表还没有可导入的规则。</p>';
+}
+function importRules(preferred,selectedTypes){
+ if(readonly)return;
+ const candidates=db.tables.filter(t=>t!==p);
+ if(!candidates.length)return report('请先创建或导入另一张课表。','导入其他课表规则');
+ const first=candidates.find(t=>t.id===preferred)||candidates.find(t=>availableRules(t).length)||candidates[0];
+ const names=candidates.map(t=>`<option value="${esc(t.id)}" ${t===first?'selected':''}>${esc(t.name)}（${t.days.length} 天）</option>`).join('');
+ show('导入其他课表规则',`<p>导入到「${esc(p.name)}」（${p.days.length} 天循环）</p>
+  <label>来源课表<select id="ruleSource" data-change="ruleSource">${names}</select></label>
+  <b>选择规则类型</b><div id="ruleTypes" class="import-options">${ruleChoices(first,selectedTypes)}</div>
+  <p>按第几天、时段和节次对应。班主任组使用本表名单，课程按班级、学科和教师匹配。重复规则自动合并。固定课程需单独勾选，只固定本表已有的任教任务。</p>`,()=>{
+  const source=candidates.find(t=>t.id===val('ruleSource'));
+  const types=[...modal.querySelectorAll('[name="ruleType"]:checked')].map(el=>el.value);
+  if(!source||!types.length)throw Error('请选择来源课表和至少一种规则');
+  previewImport(source,types);
+  return false;
+ },'预览导入');
+}
+function previewImport(source,types){
+ const {next,added,skipped,warnings,affected}=transferRules(E,source,p,db.rooms,types);
+ const details=(name,lines,open=false)=>lines.length?`<details ${open?'open':''}><summary>${name}（${lines.length}）</summary><pre>${esc(lines.join('\n'))}</pre></details>`:'';
+ const slots=E.slotInfo(p);
+ const list=affected.map(x=>'第 '+(x.d+1)+' 天 '+slots[x.d][x.k].label+'　'+labelFor(x.id));
+ const back=btn('重新选择',`importRules("${source.id}",${JSON.stringify(types)})`,'link');
+ const saved=new Set(p.rules?.find(r=>r.by===kind&&r.target===item)?.slots);
+ if(draft&&(draft.size!==saved.size||[...draft].some(s=>!saved.has(s))))warnings.push('本页有尚未保存的禁排选择。确认导入将丢弃这些选择，可取消后先保存。');
+ if(p.enabled)warnings.push('本表正在启用，确认导入后将停用并转为草稿。');
+ const notice=source.days.length===p.days.length?'':'两表周期不同，只匹配共同的循环日，不重复套用。';
+ const html=`<p>从「${esc(source.name)}」导入到「${esc(p.name)}」</p><div class="import-preview">
+  <strong>${added.length?'可新增或合并 '+added.length+' 项规则':'没有可新增的规则'}，跳过 ${skipped.length} 项。已有相同规则不重复导入。</strong>
+  <div class="warning">${esc([notice,...warnings].filter(Boolean).join('\n'))}</div>
+  ${details('将导入',added,true)}${details('跳过原因',skipped,!added.length)}${details('受影响的未锁定课程',list,true)}</div>
+  ${affected.length?check('withdrawImport','撤回上述 '+affected.length+' 项未锁定课程，放回待排区',false)+'<p>不勾选会保留这些课程，冲突位置将在草稿中标灰。</p>':''}
+  <p>保留本表原有规则和锁定课，保存为草稿。可在课表工作台还原上一步。</p>${back}`;
+ show('核对导入规则',html,added.length?()=>{
+  if(affected.length&&$('withdrawImport').checked){
+   const remove=new Set(affected);
+   next.plan=next.plan.filter(x=>x.lock||!remove.has(x));
+  }
+  validateWorkspace({...db,tables:db.tables.map(t=>t===p?{...next,enabled:false,backup:undefined}:t)},E);
+  change(next,'已导入 '+added.length+' 项规则');
+ }:null,'确认导入');
 }
 function segments(){
  const times=unique(p.days.flat()).sort();

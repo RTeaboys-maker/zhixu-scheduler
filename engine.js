@@ -10,6 +10,45 @@ function engine(){
   return p.segments?.[time]|| (time<'08:00'?'早读':time<'12:00'?'上午':time<'18:00'?'下午':'晚上');
  }
  const periods=['早自习','正课','晚自习'];
+ const coreNames=new Set('语文 数学 外语 物理 化学 生物 政治 历史 地理'.split(' '));
+ function coreSubject(s){
+  const name=s.trim();
+  if(/^(英语|日语|俄语|德语|法语|西班牙语|外语)([（(].+[）)])?$/.test(name))return '外语';
+  if(name==='思想政治')return '政治';
+  if(name==='生物学')return '生物';
+  return coreNames.has(name)?name:'';
+ }
+ function dailyCoverage(p){
+  const rows=new Map(),tasks=new Map(p.tasks.map(q=>[q.id,q])),counts=allocation(p);
+  const bans=new Map(),common=new Set();
+  for(const r of p.rules||[]){
+   if(r.by==='c')bans.set(r.target,new Set(r.slots));
+   if(r.by==='school'||r.by==='grade')for(const key of r.slots)common.add(key);
+  }
+  const days=p.days.map((day,d)=>day.map((t,k)=>category(p,d,k)==='正课'?d+'@'+t:null).filter(v=>v&&!common.has(v)));
+  const key=(c,s)=>JSON.stringify([c,s]);
+  for(const q of p.tasks){
+   const s=coreSubject(q.s),n=counts.get(q.id)[1];
+   if(!s||!n)continue;
+   for(const c of split(q.c)){
+    const id=key(c,s);
+    if(!rows.has(id))rows.set(id,{c,s,n:0,covered:new Set()});
+    rows.get(id).n+=n;
+   }
+  }
+  for(const x of p.plan){
+   const q=tasks.get(x.id),s=coreSubject(q.s);
+   if(!s)continue;
+   for(let h=0;h<q.b;h++)if(category(p,x.d,x.k+h)==='正课'){
+    for(const c of split(q.c))rows.get(key(c,s))?.covered.add(x.d);
+   }
+  }
+  return [...rows.values()].map(({c,s,n,covered})=>{
+   const active=days.map((_,d)=>d).filter(d=>days[d].some(k=>!bans.get(c)?.has(k)));
+   const missing=active.filter(d=>!covered.has(d));
+   return {c,s,n,days:active.length,covered:active.length-missing.length,missing};
+  }).filter(row=>row.days);
+ }
  function slotInfo(p){
   const labels=new Map();
   return p.days.map((day,d)=>{
@@ -86,7 +125,7 @@ function engine(){
  function classNames(p){
   return [...new Set([...(p.classes||[]),...p.tasks.flatMap(q=>split(q.c))])];
  }
- function scoped(p,scope){
+ function scoped(p,scope,all=false){
   if(!periods.includes(scope))throw Error('请选择有效的排课时段');
   const budget=allocation(p),tasks=new Map(p.tasks.map(q=>[q.id,q]));
   const total=new Map(p.tasks.map(q=>[q.id,0]));
@@ -94,13 +133,13 @@ function engine(){
   for(const x of p.plan){
    const q=tasks.get(x.id);
    total.set(x.id,total.get(x.id)+q.b);
-   if(total.get(x.id)>q.n)throw Error('请先处理超排课时 · '+q.c+' '+q.s);
+   if(total.get(x.id)>q.n&&!(all&&(q.hours||q.period)))throw Error('请先处理超排课时 · '+q.c+' '+q.s);
    let inside=0;
    for(let h=0;h<q.b;h++)if(category(p,x.d,x.k+h)===scope)inside++;
    if(inside===q.b&&(!q.period||q.period===scope))plan.push(x);
    else{
     keep.push(x);
-    if(q.period===scope||q.period&&inside)throw Error('请先核对跨时段的指定课程 · '+q.c+' '+q.s);
+    if((q.period===scope||q.period&&inside)&&(!all||x.lock))throw Error('请先核对跨时段的指定课程 · '+q.c+' '+q.s);
     if(!q.period&&inside){
      budget.get(q.id)[periods.indexOf(scope)]-=inside;
      cross.push({...x,lock:true});
@@ -112,11 +151,11 @@ function engine(){
   const selected=[];
   for(const q of p.tasks){
    const counts=budget.get(q.id),n=counts[periods.indexOf(scope)];
-   if(q.hours&&n+(kept.get(q.id)||0)>q.n)throw Error(q.c+' '+q.s+' 的其他时段已超出计划，请先调整超排时段或选择全部时段排课');
+   if(!all&&q.hours&&n+(kept.get(q.id)||0)>q.n)throw Error(q.c+' '+q.s+' 的其他时段已超出计划，请先调整超排时段或选择全部时段排课');
    if(n)selected.push({...q,hours:undefined,n,period:scope});
   }
   const selectedIds=new Set(selected.map(q=>q.id));
-  if(plan.some(x=>x.lock&&!selectedIds.has(x.id)))throw Error('所选时段有计划外的锁定课程，请先核对锁定或课时');
+  if(plan.some(x=>x.lock&&!selectedIds.has(x.id)))throw Error('锁定课时超过'+scope+'计划，请先核对锁定或课时');
   const autoRules=p.autoRules&&{...p.autoRules,doubles:scope==='正课'?p.autoRules.doubles:[]};
   const reserved=new Map();
   for(const x of cross){
@@ -503,6 +542,6 @@ function engine(){
    return other;
   };
  }
- return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,classBanIssues,matches,restricted,swapper,boardStatus,fixActivities};
+ return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,classBanIssues,matches,restricted,swapper,boardStatus,fixActivities,coreSubject,dailyCoverage};
 }
 if(typeof module!=='undefined'){const core=engine();module.exports={...core,solve:require('./solver')(core)}}

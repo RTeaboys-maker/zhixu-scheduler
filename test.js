@@ -1,5 +1,96 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),E=require('./engine'),demo=require('./demo');
 const one=(name='A',slot='08:00-08:45')=>({name,days:[[slot]],mutex:[],tasks:[{id:name,c:name,s:'语文',t:'张',n:1,b:1,size:30}],plan:[{id:name,d:0,k:0,lock:true}]});
+function threeBands(){
+ const p=one();
+ p.days=Array.from({length:3},()=>['07:00-07:40','08:00-08:45','09:00-09:45','19:00-19:45','20:00-20:45']);
+ p.readingDays=[0,2];
+ p.tasks=[
+  {id:'night',c:'1',s:'化学',t:'丙',n:6,b:1,period:'晚自习'},
+  {id:'math',c:'1',s:'数学',t:'乙',n:3,b:1,period:'正课'},
+  {id:'mixed',c:'1',s:'语文',t:'甲',n:5,b:1,hours:[2,3,0]}
+ ];
+ p.plan=[{id:'mixed',d:0,k:0,lock:true},{id:'math',d:2,k:1,lock:true},{id:'night',d:1,k:4,lock:true}];
+ return p;
+}
+test('全部时段按早读、正课、晚自习顺序求解，累计进度并只返回一次完整结果',()=>{
+ const p=threeBands(),original=structuredClone(p),events=[];
+ const r=E.solve([p],[],false,2000,v=>events.push(v));
+ assert.ok(r.best,r.errors.join());assert.ok(E.audit(r.best,[],false).ok);
+ assert.deepEqual(p,original);assert.deepEqual(r.best[0].tasks,p.tasks);
+ assert.deepEqual(events.filter(v=>v.stage==='检查规则').map(v=>v.band),E.periods);
+ assert.deepEqual(events.filter(v=>v.stage==='时段复核通过').map(v=>v.placed),[2,8,14]);
+ assert.equal(events.filter(v=>v.stage==='复核通过').length,1);
+ assert.ok(events.every(v=>v.total===14&&v.placed>=0&&v.placed<=14));
+ assert.ok(events.every((v,i)=>!i||v.peak>=events[i-1].peak));
+ const next=r.best[0];
+ for(const lock of p.plan)assert.deepEqual(next.plan.find(x=>x.id===lock.id&&x.lock),lock);
+ assert.deepEqual(E.dailyCoverage(next).map(v=>v.covered),[3,3]);
+ assert.ok(!next.plan.some(x=>x.k===0&&x.d===1));
+ // The last stage cannot place the required six lessons. Neither earlier
+ // phase may leak into the saved draft or be offered as a partial result.
+ p.rules=[{by:'t',target:'丙',slots:['0@19:00-19:45']}];
+ const before=structuredClone(p),failed=E.solve([p],[],false,Infinity);
+ assert.equal(!!failed.best,false);assert.match(failed.errors.join(),/晚自习/);assert.deepEqual(p,before);
+ assert.match(E.solve([p],[],false,0).errors.join(),/时间已到/);
+});
+test('整表重排可纠正未锁定的时段超排，保留跨时段连排并跳过空阶段',()=>{
+ const p=threeBands();
+ p.tasks.pop();p.tasks[1].hours=[0,3,0];delete p.tasks[1].period;
+ p.plan=p.plan.slice(1);p.plan.push({id:'math',d:0,k:0});delete p.readingDays;
+ const events=[],r=E.solve([p],[],false,1000,v=>events.push(v));
+ assert.ok(r.best,r.errors.join());
+ assert.deepEqual(events.filter(v=>v.stage==='检查规则').map(v=>v.band),['正课','晚自习']);
+ assert.ok(r.best[0].plan.every(x=>x.k!==0));
+ p.tasks.push({id:'cross',c:'2',s:'活动',t:'丁',b:2,n:2});
+ const block={id:'cross',d:1,k:0,lock:false};p.plan.push(block);
+ const next=E.solve([p],[],false,1000);
+ assert.ok(next.best,next.errors.join());
+ assert.deepEqual(next.best[0].plan.filter(x=>x.id==='cross'),[block]);
+ assert.ok(E.audit(next.best,[],false).ok);
+});
+test('全部时段复核发现跨段同步要求未满足时拒绝采用',()=>{
+ const p=threeBands();
+ p.tasks[0].c='2';delete p.readingDays;
+ p.autoRules={doubles:[],pairs:[[{c:'1',s:'数学'},{c:'2',s:'化学'}]]};
+ const r=E.solve([p],[],false,1000);
+ assert.ok(!r.best);assert.match(r.errors.join(),/全表.*同步/);
+});
+test('九门学科每天优先覆盖正课，外语和政治别名、分教师授课、合班及整日禁排',()=>{
+ const subjects='语文 数学 英语 物理 化学 生物学 思想政治 历史 地理'.split(' ');
+ const p=threeBands();
+ p.days=Array.from({length:5},()=>['07:00-07:40','08:00-08:45','09:00-09:45','10:00-10:45','11:00-11:45','13:00-13:45','14:00-14:45','15:00-15:45','16:00-16:45','17:00-17:45','19:00-19:45']);
+ p.plan=[];delete p.readingDays;
+ p.tasks=subjects.map((s,i)=>({id:'q'+i,c:'1',s,t:'师'+i,n:4,b:1,period:'正课'}));
+ p.tasks[2].n=2;p.tasks.push({...p.tasks[2],id:'language',s:'外语',t:'替课'});
+ p.tasks.push({...p.tasks[0],id:'reading',period:'早自习',n:5},{...p.tasks[0],id:'night',period:'晚自习',n:5});
+ p.rules=[{by:'c',target:'1',slots:p.days[2].slice(1,-1).map(t=>'2@'+t)}];
+ p.plan=[{id:'q1',d:0,k:1,lock:true}];
+ for(const scope of ['','正课']){
+  const r=E.solve([p],[],false,2000,undefined,scope);
+  assert.ok(r.best,r.errors.join());
+  const rows=E.dailyCoverage(r.best[0]);
+  assert.deepEqual(rows.map(v=>v.s),'语文 数学 外语 物理 化学 生物 政治 历史 地理'.split(' '));
+  assert.ok(rows.every(v=>v.covered===4&&v.days===4&&v.n===4));
+ }
+ p.tasks[0].c='1+2';p.plan.push({id:'q0',d:0,k:2});
+ const both=E.dailyCoverage(p).filter(v=>v.s==='语文');
+ assert.deepEqual(both.map(v=>v.missing),[[1,3,4],[1,2,3,4]]);
+});
+test('正课课时不足则覆盖尽量多的日期，早晚同科不抵扣，禁排与强制连排优先',()=>{
+ const p=threeBands();
+ p.tasks[0].s='语文';p.tasks[2].hours=[2,2,0];p.tasks[2].n=4;
+ p.rules=[{by:'s',target:'语文',slots:['0@08:00-08:45','0@09:00-09:45']}];
+ const result=E.solve([p],[],false,2000);
+ assert.ok(result.best,result.errors.join());
+ const rows=E.dailyCoverage(result.best[0]);
+ assert.deepEqual(rows.find(v=>v.s==='语文'),{c:'1',s:'语文',n:2,days:3,covered:2,missing:[0]});
+ assert.equal(rows.find(v=>v.s==='数学').covered,3);
+ p.autoRules={pairs:[],doubles:[{s:'数学',n:1}]};
+ const r=E.solve([p],[],false,2000);
+ assert.ok(r.best,r.errors.join());
+ assert.equal(E.dailyCoverage(r.best[0]).find(v=>v.s==='数学').covered,2);
+ assert.ok(E.audit(r.best,[],false).ok);
+});
 test('9天循环，每日节次可不同，锁定保留',()=>{
  const a=one();a.days=Array.from({length:9},(_,d)=>d<8?['08:00-08:45','09:00-09:45']:['08:00-08:45']);a.tasks[0].n=17;
  const r=E.solve([a],[],false,1000);

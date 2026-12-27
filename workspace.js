@@ -259,7 +259,18 @@ function arrangementSummary(t,scope=''){
  }
  if(reg&&(!scope||scope==='正课'))lines.push('同班同日重复的正课共 '+reg+' 组，已连排 '+joined+' 组。');
  if(evening&&(!scope||scope==='晚自习'))lines.push('晚自习同科连排 '+pairs+' 对，另有 '+(evening-2*pairs)+' 节未配对。');
- return lines.length?'<div class="card"><b>早读与连排核对</b>'+lines.map(s=>'<div>'+esc(s)+'</div>').join('')+'</div>':'';
+ const coverage=!scope||scope==='正课'?E.dailyCoverage(t):[];
+ let details='';
+ if(coverage.length){
+  const miss=coverage.filter(x=>x.missing.length);
+  const total=coverage.reduce((n,x)=>n+x.days,0),covered=coverage.reduce((n,x)=>n+x.covered,0);
+  lines.push('正课每日覆盖 · '+covered+' / '+total+' 项（每班每科每天至少一节计 1 项，早读和晚自习不计）。');
+  if(miss.length){
+   const list=miss.map(x=>classLabel(x.c)+' · '+x.s+'　覆盖 '+x.covered+' / '+x.days+' 天，缺第 '+x.missing.map(d=>d+1).join('、')+' 天'+(x.n<x.days?'（正课计划仅 '+x.n+' 节）':''));
+   details='<details><summary>查看未覆盖日期（'+miss.length+' 项班级学科组合，不计作硬性冲突）</summary><pre>'+esc(list.join('\n'))+'</pre></details>';
+  }
+ }
+ return lines.length?'<div class="card"><b>早读、正课与连排核对</b>'+lines.map(s=>'<div>'+esc(s)+'</div>').join('')+details+'</div>':'';
 }
 function statsView(){
  const {stats,axis}=Books.index(p);

@@ -1,5 +1,5 @@
 'use strict';
-function makeSolver({prepare,audit,period,scoped,category,periods,allocation,readingReport,classBanIssues},matchClasses){
+function makeSolver({prepare,audit,period,scoped,category,periods,allocation,readingReport,classBanIssues,coreSubject},matchClasses){
  // Optimize only within each class and time band. A swap can change
  // the order of a day without changing the weekly subject totals.
  function compact(tables,rooms,use,end,report){
@@ -8,9 +8,23 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
   const protectedItems=new Set(),classes=new Map(),bands=tables.map(p=>p.days.map((day,d)=>day.map((_,k)=>period(p,d,k))));
   const sizes=tables.map(p=>p.days.reduce((n,day)=>n+day.length,0));
   const total=state.items.reduce((n,x)=>n+x.q.b,0);
+  const fixedDays=new Map();
+  for(const q of state.tasks)q.core=coreSubject(q.s);
   for(const x of state.items){
    const {q}=x,p=tables[q.i];
-   if(q.groups.length!==1||q.b!==1||sizes[q.i]>1500)continue;
+   if(sizes[q.i]>1500)continue;
+   if(q.groups.length!==1||q.b!==1){
+    // A combined class or a multi-period block contributes to coverage,
+    // even though it cannot participate in a single-slot exchange.
+    if(q.core&&bands[q.i][x.d].slice(x.k,x.k+q.b).some(v=>v==='上午'||v==='下午')){
+     for(const c of q.groups){
+      const key=JSON.stringify([q.i,c,x.d]);
+      if(!fixedDays.has(key))fixedDays.set(key,new Set());
+      fixedDays.get(key).add(q.core);
+     }
+    }
+    continue;
+   }
    if(x.lock||p.autoRules?.pairs?.some(pair=>pair.some(a=>a.c===q.c&&a.s===q.s)))protectedItems.add(x);
    const id=JSON.stringify([q.i,q.c]);
    if(!classes.has(id))classes.set(id,{p,i:q.i,entries:[]});
@@ -19,10 +33,11 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
   let changes=0;
   for(const {p,i,entries} of classes.values()){
    if(Date.now()>=end)break;
-   if(entries.length<2)continue;
+   if(entries.length===1&&!fixedDays.size)continue;
    const rows=p.days.map(day=>Array(day.length).fill(null));
    for(const x of entries)rows[x.d][x.k]=x;
    const parts=bands[i];
+   const fixed=rows.map((_,d)=>fixedDays.get(JSON.stringify([i,entries[0].q.c,d])));
    // Keep enough actual pairs for explicit double-period rules.
    for(const {s,n} of p.autoRules?.doubles||[]){
     let remaining=n;
@@ -41,6 +56,10 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
       peer[d][ks[j]]=ks[j-1];peer[d][ks[j-1]]=ks[j];j++;
      }
     }
+    // One extra covered subject-day outranks all spacing changes on the
+    // at most three days touched by an exchange (max 48 slots per day).
+    const repeatCost=1000000;
+    const hasSubject=(d,s,except)=>fixed[d]?.has(s)||keys[d].some(k=>rows[d][k]!==except&&rows[d][k]?.q.core===s);
     function score(d){
      const row=rows[d],ks=keys[d];
      let cost=0;
@@ -48,9 +67,15 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
       for(const k of ks)if(row[k]&&row[k]?.q.s!==row[peer[d][k]]?.q.s)cost++;
       return cost;
      }
+     const seen=new Set(fixed[d]);
      for(let a=0;a<ks.length;a++){
       const k=ks[a],s=row[k]?.q.s;
       if(!s)continue;
+      const core=row[k].q.core;
+      if(core){
+       if(seen.has(core))cost+=repeatCost;
+       seen.add(core);
+      }
       for(let b=0;b<a;b++){
        const j=ks[b];
        if(s===row[j]?.q.s)cost+=k===j+1&&parts[d][k]===parts[d][j]?1:50;
@@ -61,7 +86,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
     const scores=keys.map((_,d)=>score(d));
     const unplace=x=>{const list=state.used[x.d];list.splice(list.indexOf(x),1)};
     const move=(x,d,k)=>{x.d=d;x.k=k;state.put(x)};
-    function swap(a,b,c){
+    function swap(a,b,c,cover=false){
      const {d,k}=a,{d:e,k:h}=b,x=rows[d][k],y=rows[e][h];
      if(!x||protectedItems.has(x)||protectedItems.has(y)||x.q.s===y?.q.s)return false;
      const z=c?rows[c.d][c.k]:y;
@@ -70,7 +95,8 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
      if(c)rows[c.d][c.k]=y;
      const third=c&&c.d!==d&&c.d!==e;
      const first=score(d),second=e===d?0:score(e),last=third?score(c.d):0;
-     if(first+second+last<scores[d]+(e===d?0:scores[e])+(third?scores[c.d]:0)){
+     const gain=scores[d]+(e===d?0:scores[e])+(third?scores[c.d]:0)-first-second-last;
+     if(gain>(cover?repeatCost/2:0)){
       const skip=new Set([x,y,z]);
       if(!state.check({q:x.q,d:e,k:h},skip)&&(!z||!state.check({q:z.q,d,k},skip))&&(!c||!y||!state.check({q:y.q,...c},skip))){
        unplace(x);if(z)unplace(z);if(c&&y)unplace(y);
@@ -90,6 +116,24 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
       const {d,k}=a,x=rows[d][k];
       if(!x||protectedItems.has(x)||scores[d]<(night?1:50))continue;
       const s=x.q.s;
+      if(!night&&x.q.core&&hasSubject(d,x.q.core,x)){
+       const targets=keys.map((ks,e)=>e!==d&&ks.length&&!hasSubject(e,x.q.core));
+       if(targets.some(Boolean)){
+        report('优化正课每日覆盖',total,x.q,{feasible:true});
+        if(slots.some(b=>targets[b.d]&&swap(a,b,null,true)))continue;
+        // Move a blocking lesson via a third slot when both teachers
+        // cannot exchange directly. Skip blocked destination days early.
+        let moved=false;
+        for(const b of slots){
+         if(Date.now()>=end)break;
+         if(!targets[b.d])continue;
+         const y=rows[b.d][b.k];
+         if(!y||protectedItems.has(y)||state.check({q:x.q,...b},new Set([y])))continue;
+         if(slots.some(c=>c!==a&&c!==b&&swap(a,b,c,true))){moved=true;break}
+        }
+        if(moved)continue;
+       }
+      }
       if(night){
        if(rows[d][peer[d][k]]?.q.s===s)continue;
       }else if(!keys[d].some(h=>rows[d][h]?.q.s===s&&h!==k&&(Math.abs(h-k)>1||parts[d][k]!==parts[d][h])))continue;
@@ -127,13 +171,69 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
    try{part=scoped(original,scope)}catch(e){return {errors:[e.message]}}
    const {table,keep,ids}=part;
    if(!table.tasks.some(q=>!ids.has(q.id)))return {errors:[scope+'没有可排任务，请核对任教计划和时段分类']};
-   const result=solve([table],rooms,use,ms,progress);
+   const result=search([table],rooms,use,ms,progress);
    if(result.best){
     const plan=[...keep,...result.best[0].plan.filter(x=>!ids.has(x.id))];
     result.best=[{...original,plan}];
    }
    return result;
   }
+  // Disjoint time bands use the same inputs as three independent runs.
+  // Only the completed, jointly verified plan leaves this function.
+  if(tables.length===1){
+   const p=tables[0],bands=new Set(p.days.flatMap((day,d)=>day.map((_,k)=>category(p,d,k))));
+   if(bands.size>1)return sequential(p,rooms,use,ms,progress);
+  }
+  return search(tables,rooms,use,ms,progress);
+ }
+ function sequential(p,rooms,use,ms,progress){
+  const start=Date.now(),end=start+ms,total=p.tasks.reduce((n,q)=>n+q.n,0);
+  const errors=classBanIssues(p);
+  if(errors.length)return {errors};
+  const dict=new Map(p.tasks.map(q=>[q.id,q]));
+  // A block spanning two bands is reserved in both subproblems but
+  // appears only once, with its original lock state, in the final plan.
+  const plan=p.plan.filter(x=>{
+   const q=dict.get(x.id);
+   return !q.period&&q.b>1&&p.days[x.d].slice(x.k,x.k+q.b).some((_,h)=>category(p,x.d,x.k+h)!==category(p,x.d,x.k));
+  });
+  const phases=[];
+  for(const band of periods){
+   let part;
+   try{part=scoped(p,band,true)}catch(e){return {errors:[band+'：'+e.message]}}
+   const tasks=part.table.tasks.filter(q=>!part.ids.has(q.id));
+   if(tasks.length)phases.push({band,...part,size:tasks.reduce((n,q)=>n+q.n,0)});
+  }
+  let done=plan.reduce((n,x)=>n+dict.get(x.id).b,0),peak=done,changes=0,nodes=0,attempt=0;
+  const elapsed=()=>Date.now()-start;
+  for(const [index,{table,ids,band,size}] of phases.entries()){
+   const reserved=table.tasks.reduce((n,q)=>n+(ids.has(q.id)?q.n:0),0);
+   const emit=v=>{
+    const placed=done+Math.max(0,v.placed-reserved);
+    peak=Math.max(peak,placed);
+    progress({...v,stage:v.stage==='复核通过'?'时段复核通过':v.stage,band,phase:index+1,phases:phases.length,
+     placed,peak,total,elapsed:elapsed()});
+   };
+   const remaining=end-Date.now();
+   if(remaining<=0)return {errors:[band+'：时间已到，尚未完成全部时段']};
+   // A hard search can use the remaining deadline. Limit optional
+   // polishing so later bands still get time to build a solution.
+   const polishUntil=index===phases.length-1?end:Date.now()+remaining*size/(total-done);
+   const r=search([table],rooms,use,remaining,emit,{large:total>=80,polishUntil});
+   if(!r.best)return {errors:r.errors.map(s=>band+'：'+s)};
+   for(const x of r.best[0].plan)if(!ids.has(x.id))plan.push(x);
+   done+=size;changes+=r.changes||0;nodes+=r.nodes||0;attempt+=r.attempt||0;
+  }
+  const best=[{...p,plan}];
+  progress({stage:'全表复核',total,placed:done,peak,elapsed:elapsed()});
+  const check=search(best,rooms,use,0,()=>{},{verifyOnly:true});
+  if(check.errors.length)return {errors:check.errors};
+  const duration=elapsed();
+  progress({stage:'复核通过',total,placed:total,peak:total,elapsed:duration,feasible:true,changes});
+  return {best,errors:[],elapsed:duration,firstMs:duration,changes,nodes,attempt};
+ }
+ function search(tables,rooms,use,ms,progress,options={}){
+  const {verifyOnly,large,polishUntil=Infinity}=options;
   // Keep unclassified platform assignments in their original time bands.
   if(tables.some(p=>p.readingDays?.length&&p.tasks.some(q=>!q.hours&&!q.period&&q.b===1))){
    const inputs=tables.map(p=>{
@@ -141,11 +241,11 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
     const counts=allocation(p);
     return {...p,tasks:p.tasks.map(q=>q.hours||q.period||q.b!==1?q:{...q,hours:counts.get(q.id)})};
    });
-   const result=solve(inputs,rooms,use,ms,progress);
+   const result=search(inputs,rooms,use,ms,progress,options);
    if(result.best)result.best=result.best.map((v,i)=>({...tables[i],plan:v.plan}));
    return result;
   }
-  const start=Date.now(), end=start+ms;
+  const start=Date.now(), end=start+ms,optEnd=Math.min(end,polishUntil);
   const total=tables.reduce((n,p)=>n+p.tasks.reduce((s,q)=>s+q.n,0),0);
   let lastUpdate=-Infinity,peak=0,milestone=0;
   function report(stage,placed,q,extra={},force=false){
@@ -166,10 +266,10 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
     ruleErrors.push('第 '+(d+1)+' 天作息没有早读时段');
   }
   if(ruleErrors.length)return {errors:ruleErrors};
-  const base=tables.map(p=>({...p,plan:p.plan.filter(x=>x.lock)}));
-  const {tasks,counts,errors,choices,check,put,used,actual}=prepare(base,rooms,use);
+  const base=verifyOnly?tables:tables.map(p=>({...p,plan:p.plan.filter(x=>x.lock)}));
+  const {tasks,counts,errors,missing,choices,check,put,used,actual}=prepare(base,rooms,use);
   const locked=tasks.reduce((n,q)=>n+counts.get(q),0);
-  const jobs=tasks.flatMap(q=>{
+  const jobs=verifyOnly?[]:tasks.flatMap(q=>{
    report('核对可用时段',locked,q);
    const opts=choices(q);
    if(!q.hours)return [{q,left:(q.n-counts.get(q))/q.b,opts,prev:-1}];
@@ -221,7 +321,8 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
    }
    return false;
   }
-  for(const rule of constraints)if(!satisfied(rule))errors.push('锁定安排不满足连排或同步要求 · '+rule.groups[0][0].name);
+  for(const rule of constraints)if(!satisfied(rule))errors.push((verifyOnly?'全表':'锁定安排')+'不满足连排或同步要求 · '+rule.groups[0][0].name);
+  if(verifyOnly)return {errors:[...errors,...missing]};
   if(!tasks.length)errors.push('请先添加任教任务');
   const loads=new Map();
   for(const q of tasks){
@@ -266,7 +367,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
     if(!bad&&!failed.length){
      // Keep daily subject and teacher loads at least as balanced.
      const penalty=x=>days[x.d].reduce((sum,y)=>sum+(y.q.s===x.q.s&&x.q.c===y.q.c?15:0)+(x.q.t&&x.q.t===y.q.t?2:0),0);
-     for(let trial=0;trial<80&&movable.length&&Date.now()<limit;trial++){
+     for(let trial=0;trial<80&&movable.length&&Date.now()<Math.min(limit,optEnd);trial++){
       const a=movable[Math.floor(Math.random()*movable.length)];
       const pool=movable.filter(b=>b.q.c===a.q.c&&a.q!==b.q);
       const b=pool[Math.floor(Math.random()*pool.length)];
@@ -296,7 +397,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
   }
   function finish(result){
    if(!result.best)return result;
-   const improved=Date.now()<end&&compact(result.best,rooms,use,end,report);
+   const improved=Date.now()<optEnd&&compact(result.best,rooms,use,optEnd,report);
    if(improved){
     // Recheck hard synchronized and consecutive-period requirements using
     // the original task identities, including locks and multi-slot items.
@@ -314,7 +415,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
   }
   const repaired=repair();
   if(repaired)return finish(repaired);
-  if(matchClasses&&tables.length===1&&total>=80&&jobs.length&&Date.now()<end){
+  if(matchClasses&&tables.length===1&&(large||total>=80)&&jobs.length&&Date.now()<end){
    const p=tables[0],dict=new Map(tasks.map(q=>[q.id,q]));
    const validate=plan=>{
     const s=prepare([{...p,plan}],rooms,use);
@@ -322,7 +423,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
     for(const x of s.items)x.q=dict.get(x.q.id);
     return constraints.every(r=>satisfied(r,s.used));
    };
-   const result=matchClasses({table:p,rooms,use,tasks,jobs,constraints,period,deadline:Date.now()+(end-Date.now())*0.7,report,validate});
+   const result=matchClasses({table:p,rooms,use,tasks,jobs,constraints,period,coreSubject,deadline:Date.now()+(end-Date.now())*0.7,optEnd,report,validate});
    if(result){
     const {plan,firstAt,changes,attempt}=result;
     return finish({best:[{...p,plan}],errors:[],elapsed:Date.now()-start,firstMs:firstAt-start,changes,attempt});
@@ -330,9 +431,15 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
   }
   let best=null,score=Infinity,nodes=0,deep=0,placed=locked,firstMs,blocked='',timeout=false;
   const stack=[];
+  for(const q of tasks)q.core=coreSubject(q.s);
   function cost(x){
    let v=0;
+   const core=x.q.core&&category(base[x.q.i],x.d,x.k)==='正课'?x.q.core:'';
+   const covered=new Set();
    for(const y of used[x.d]){
+    if(core&&y.q.core===core&&category(base[y.q.i],y.d,y.k)==='正课'){
+     for(const c of y.q.groups)if(x.q.groups.includes(c))covered.add(c);
+    }
     if(y.q.s===x.q.s&&y.q.groups.some(c=>x.q.groups.includes(c))){
      const part=period(base[x.q.i],x.d,x.k),other=period(base[y.q.i],y.d,y.k);
      if(part===other){
@@ -348,11 +455,11 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
      }else if(groups[0].includes(y.q)&&Math.abs(x.k-y.k)===1&&period(base[x.q.i],x.d,x.k)===period(base[x.q.i],y.d,y.k))v-=25;
     }
    }
-   return v;
+   return v+covered.size*10000;
   }
   function dfs(sum){
    nodes++;
-   if(Date.now()>=end){timeout=true;return true}
+   if(Date.now()>=(best?optEnd:end)){timeout=true;return true}
    if(stack.length>deep)deep=stack.length;
    report(best?'优化':'回溯搜索',placed,stack.at(-1)?.q||jobs[0]?.q,{nodes,feasible:!!best});
    let j=null,options,slack=Infinity;

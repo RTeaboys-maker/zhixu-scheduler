@@ -2,7 +2,7 @@
 // Single timetable with one class per single-period lesson. Match a class's
 // occurrences to slots via augmenting paths, reserving cross-class constraints
 // first. More general resources are handled by the main solver.
-function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,validate}){
+function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,deadline,optEnd,report,validate}){
  if(tasks.some(q=>q.b!==1||q.groups.length!==1))return;
  const shared=table.mutex.length||tasks.some(q=>q.kids.length||use&&q.r);
  const mutex=new Map(tasks.map(q=>[q.t,table.mutex.filter(pair=>pair.includes(q.t)).flat().filter(t=>t!==q.t)]));
@@ -24,6 +24,13 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
  }
  const night=j=>j.ids.length&&j.ids.every(i=>slots[i].part==='晚上');
  const dict=new Map(tasks.map(q=>[q.id,q]));
+ // Count regular lessons by class and subject even for split teacher assignments.
+ const distribution=new Map(),subjects=new Map();
+ for(const q of tasks){
+  const s=coreSubject(q.s),key=JSON.stringify([q.c,s]);
+  if(s&&!subjects.has(key))subjects.set(key,{});
+  distribution.set(q,s?subjects.get(key):q);
+ }
  const original=new Map(tasks.map(q=>[q,new Set()]));
  for(const x of table.plan)original.get(dict.get(x.id)).add(index[x.d][x.k]);
  const pairs=constraints.filter(r=>r.groups.length===2).map(r=>r.groups.map(g=>g[0]));
@@ -60,6 +67,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
    if(!daily.has(key))daily.set(key,new Int32Array(table.days.length));
    return daily.get(key);
   }
+  const subjectLoad=q=>load(distribution.get(q));
   for(const job of all)job.left=job.n;
   const regular=i=>slots[i].part==='上午'||slots[i].part==='下午';
   const classSet=q=>resource('c'+q.c);
@@ -82,7 +90,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
   const free=(j,i)=>j.left>0&&j.allowed.has(i)&&!classSet(j.q).has(i)&&available(j.q,i);
   function account(q,i,step){
    const d=slots[i].d;
-   if(regular(i))load(q)[d]+=step;
+   if(regular(i))subjectLoad(q)[d]+=step;
    if(shared){
     if(step>0)occupants[i].add(q);else occupants[i].delete(q);
    }
@@ -102,7 +110,8 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
   const samePart=(i,k)=>slots[k]&&slots[i].d===slots[k].d&&slots[i].part===slots[k].part;
   const penalty=(q,i)=>{
    const d=slots[i].d;
-   return (regular(i)?18*load(q)[d]:0)+(q.t?2*load(q.t)[d]:0)-(original.get(q).has(i)?2:0);
+   const repeats=regular(i)?subjectLoad(q)[d]:0;
+   return (repeats&&distribution.get(q)!==q?10000:0)+18*repeats+(q.t?2*load(q.t)[d]:0)-(original.get(q).has(i)?2:0);
   };
   function best(xs,cost){
    let score=Infinity,answer;
@@ -217,14 +226,14 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
     // assignment along an alternating path within this class.
     const i=best(j.open.filter(x=>!owner.has(x)),x=>penalty(j.q,x));
     if(i!==undefined){
-     owner.set(i,j);if(regular(i))load(j.q)[slots[i].d]++;return true;
+     owner.set(i,j);if(regular(i))subjectLoad(j.q)[slots[i].d]++;return true;
     }
     for(const x of j.open){
      if(seen.has(x))continue;
      seen.add(x);
      const prev=owner.get(x);
      if(prev===j||!assign(prev))continue;
-     if(regular(x)){load(prev.q)[slots[x].d]--;load(j.q)[slots[x].d]++;}
+     if(regular(x)){subjectLoad(prev.q)[slots[x].d]--;subjectLoad(j.q)[slots[x].d]++;}
      owner.set(x,j);return true;
     }
     return false;
@@ -239,7 +248,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
    }
    const list=[];
    for(const [i,j] of owner){
-    if(regular(i))load(j.q)[slots[i].d]--;
+    if(regular(i))subjectLoad(j.q)[slots[i].d]--;
     place(j.q,i,j);
     if(!paired.has(j.q))list.push(entries.at(-1));
    }
@@ -256,7 +265,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,deadline,report,v
   let changes=0;
   const iterations=Math.min(100000,entries.length*30);
   for(let z=0;pools.length&&z<iterations;z++){
-   if(z%128===0&&Date.now()>=deadline)break;
+   if(z%128===0&&Date.now()>=Math.min(deadline,optEnd))break;
    const pool=choose(pools),a=choose(pool),b=choose(pool);
    if(z%128===0)report('优化',entries.length,a.q,{attempt,changes,feasible:true},z===0);
    if(a.q===b.q||slots[a.i].d===slots[b.i].d||!a.job.allowed.has(b.i)||!b.job.allowed.has(a.i))continue;

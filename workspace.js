@@ -266,14 +266,23 @@ function arrangementSummary(t,scope=''){
  if(evening.length){
   const sum=(rows,key)=>rows.reduce((v,g)=>v+g[key],0);
   const pairs=sum(evening,'pairs'),singles=sum(evening,'placed')-2*pairs,even=evening.filter(g=>g.even);
+  const excess=E.eveningIssues(t);
+  if(excess.length){
+   const problems=excess.map(x=>classLabel(x.c)+' · 第 '+(x.d+1)+' 天 · '+x.what+' 共 '+x.n+' 节');
+   details+='<details open class="warning"><summary>晚自习超限 · 同班同师或同科每晚最多 2 节</summary><p>可单排晚自习重新调整。若超限课程已锁定，请先核对锁定位置。</p><pre>'+esc(problems.join('\n'))+'</pre></details>';
+  }
   lines.push('晚自习同班同师连排 '+pairs+' 对，另有 '+singles+' 节未配对。无教师活动按同名配对，合班分班计。');
   if(even.length)lines.push('偶数节晚自习计划 · 已连排 '+sum(even,'pairs')+' / '+sum(even,'n')/2+' 对（按班级和教师统计）。');
+  if(singles&&evening.every(g=>g.placed===g.n)){
+   const odd=evening.filter(g=>g.n%2).length;
+   lines.push('按计划奇偶性，至少有 '+odd+' 节单节。另有 '+(singles-odd)+' 节未配对，需结合禁排和锁定核对。');
+  }
   const loose=evening.filter(g=>g.singles.length).sort((a,b)=>Number(b.even)-Number(a.even)||b.singles.length-a.singles.length);
   if(loose.length){
    const slots=E.slotInfo(t);
    const list=loose.map(g=>{
     const when=g.singles.sort((a,b)=>a.d-b.d||a.k-b.k).map(x=>'第 '+(x.d+1)+' 天 '+slots[x.d][x.k].label+(x.lock?'（锁定）':''));
-    return classLabel(g.c)+' · '+(g.t||'无教师活动')+' · '+g.subjects.join('/')+'　计划 '+g.n+' 节，已连排 '+g.pairs+' 对，单节 '+when.join('、');
+    return classLabel(g.c)+' · '+(g.t||'无教师活动')+' · '+g.subjects.join('/')+'　计划 '+g.n+' 节，已连排 '+g.pairs+' 对，单节 '+when.join('、')+(g.n%2&&g.placed===g.n&&g.singles.length===1?'（奇数余课）':'');
    });
    details+='<details><summary>查看晚自习未配对明细（偶数节计划优先）</summary><p>单节可能受奇数课时、锁定或禁排等限制，不计作硬性冲突。</p><pre>'+esc(list.join('\n'))+'</pre></details>';
   }

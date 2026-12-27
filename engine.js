@@ -87,6 +87,27 @@ function engine(){
  // Pair within a class by assigned teacher. Unstaffed activities never
  // match unrelated activities simply because both teacher fields are blank.
  const nightOwner=q=>q.t?'t:'+q.t:'s:'+q.s;
+ function nightKeys(q){
+  const keys=q.t?['教师 '+q.t]:[];
+  // Generic study supervision has no named academic subject.
+  if(!q.t||!['自习','晚自习'].includes(q.s))keys.push('科目 '+q.s);
+  return keys;
+ }
+ function eveningIssues(p){
+  const dict=new Map(p.tasks.map(q=>[q.id,q])),groups=new Map();
+  for(const x of p.plan){
+   const q=dict.get(x.id);
+   if(!q)continue;
+   const n=p.days[x.d].slice(x.k,x.k+q.b).filter((_,h)=>period(p,x.d,x.k+h)==='晚上').length;
+   if(!n)continue;
+   for(const c of split(q.c))for(const what of nightKeys(q)){
+    const key=JSON.stringify([x.d,c,what]);
+    if(!groups.has(key))groups.set(key,{d:x.d,c,what,n:0});
+    groups.get(key).n+=n;
+   }
+  }
+  return [...groups.values()].filter(v=>v.n>2);
+ }
  function nightRuns(keys,row,visit){
   // Match disjoint neighbors within a continuous run, preferring 1–2,
   // 3–4, etc. A run on 2–3 still counts when the outer slots are blocked.
@@ -98,9 +119,13 @@ function engine(){
    const owner=nightOwner(x.q);
    let end=i+1;
    while(end<keys.length&&keys[end]===keys[end-1]+1&&row[keys[end]]&&nightOwner(row[keys[end]].q)===owner)end++;
-   if((end-i)%2&&(i-offset)%2)visit(row[keys[i++]]);
-   for(;i+1<end;i+=2)visit(row[keys[i]],row[keys[i+1]],(i-offset)%2===0);
-   if(i<end)visit(row[keys[i++]]);
+   if(end-i>2){
+    // A legacy run of four is an over-limit assignment, not two good pairs.
+    while(i<end)visit(row[keys[i++]]);
+    continue;
+   }
+   visit(x,end===i+2?row[keys[i+1]]:undefined,(i-offset)%2===0);
+   i=end;
   }
  }
  function eveningReport(p){
@@ -334,7 +359,7 @@ function engine(){
  }
  const overlap=(a,b)=>a.slice(0,5)<b.slice(6)&&b.slice(0,5)<a.slice(6);
  const valid=s=>/^(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d$/.test(s)&&s.slice(0,5)<s.slice(6);
- function prepare(tables,rooms,use){
+ function prepare(tables,rooms,use,limitNights=false){
   const groups=tables.map(chiefs),roomErrors=new Map();
   const errors=[], tasks=[], days=[], items=[], pairs=[], counts=new Map();
   const err=x=>errors.push(x);
@@ -351,6 +376,7 @@ function engine(){
    const dict=new Map();
    for(const a of p.tasks){
     const q={...a,i,groups:split(a.c),kids:split(a.students),room:rooms.find(r=>r.name===a.r),name:p.name+' · '+a.c+' '+a.s+' '+a.t};
+    if(limitNights)q.nightKeys=nightKeys(q);
     tasks.push(q);
     if(dict.has(a.id)||!a.id||!q.groups.length||!a.s||(!a.t&&!a.activity)||!Number.isInteger(a.n)||a.n<1||![1,2,3].includes(a.b)||a.n%a.b)err(q.name+'：任务或连排课时无效');
     if(use&&a.r&&(!q.room||!q.room.on||!(a.size>0)||Math.max(a.size,q.kids.length)>q.room.cap||q.room.subjects&&!split(q.room.subjects).includes(a.s))){
@@ -391,6 +417,17 @@ function engine(){
    const list=x.list||times(q,d,k);
    if(!list)return '时段不在任务范围内';
    const p=tables[q.i];
+   if(limitNights){
+    const n=list.filter((_,h)=>period(p,d,k+h)==='晚上').length;
+    if(n)for(const c of q.groups)for(const what of q.nightKeys){
+     let count=n;
+     for(const y of used[d]){
+      if(skip?.has(y)||!y.q.groups.includes(c)||!y.q.nightKeys.includes(what))continue;
+      count+=y.list.filter((_,h)=>period(tables[y.q.i],d,y.k+h)==='晚上').length;
+     }
+     if(count>2)return '第 '+(d+1)+' 天 '+c+' · '+what+' 晚自习每晚最多 2 节';
+    }
+   }
    if(p.readingDays?.length&&p.readingDays.includes(d)){
     const count=list.filter((_,h)=>period(p,d,k+h)==='早读').length;
     if(count>1||count&&used[d].some(y=>!skip?.has(y)&&q.i===y.q.i&&q.groups.some(c=>y.q.groups.includes(c))&&
@@ -599,6 +636,6 @@ function engine(){
    return other;
   };
  }
- return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,classBanIssues,matches,restricted,swapper,boardStatus,fixActivities,coreSubject,dailyCoverage,nightOwner,nightRuns,eveningReport};
+ return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,classBanIssues,matches,restricted,swapper,boardStatus,fixActivities,coreSubject,dailyCoverage,nightOwner,nightRuns,eveningReport,eveningIssues};
 }
 if(typeof module!=='undefined'){const core=engine();module.exports={...core,solve:require('./solver')(core)}}

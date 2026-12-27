@@ -240,6 +240,56 @@ test('只排早读也核对仅有正课、未单独登记班名的班级',()=>{
  const result=E.solve([p],[],false,1000,undefined,'早自习');
  assert.ok(!result.best);assert.match(result.errors.join(),/B 班需早读 1 节，任教计划为 0 节/);
 });
+test('旧表晚自习四连不能充作两对，单排和全排均拆到不同晚上，固定三节须提示',()=>{
+ const p={name:'四连',mutex:[],days:Array.from({length:2},()=>['08:00-08:45','18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']),
+  tasks:[{id:'a',s:'数学',t:'甲',c:'06',b:1,n:5,hours:[0,1,4]},{id:'b',s:'语文',t:'乙',c:'06',b:1,n:4,period:'晚自习'}],
+  plan:[{id:'a',d:0,k:0,lock:true}]};
+ for(const d of [0,1])for(let k=1;k<=4;k++)p.plan.push({id:d?'b':'a',d,k,lock:k===1});
+ const original=structuredClone(p);
+ assert.ok(E.eveningReport(p).every(v=>v.pairs===0&&v.singles.length===4));
+ assert.equal(E.eveningIssues(p).length,4);
+ for(const scope of ['','晚自习']){
+  const r=E.solve([p],[],false,2000,undefined,scope);
+  assert.ok(r.best,r.errors.join());
+  assert.deepEqual(E.eveningIssues(r.best[0]),[]);
+  assert.ok(E.eveningReport(r.best[0]).every(v=>v.pairs===2&&v.aligned===2));
+  for(const locked of p.plan.filter(v=>v.lock))assert.ok(r.best[0].plan.some(x=>x.lock&&x.id===locked.id&&x.d===locked.d&&x.k===locked.k));
+ }
+ assert.deepEqual(p,original);
+ p.plan[2].lock=p.plan[4].lock=true;
+ const blocked=E.solve([p],[],false,Infinity,undefined,'晚自习');
+ assert.ok(!blocked.best);assert.match(blocked.errors.join(),/第 1 天 06.*教师 甲.*最多 2 节/);
+});
+test('晚自习上限跨任务、班级组合和学科检查，白天课和其他班另计',()=>{
+ const p={name:'合班',mutex:[],days:[['08:00-08:45','18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']],
+  tasks:[{id:'a',s:'数学',t:'甲',c:'1+2',b:2,n:2,period:'晚自习'},{id:'b',s:'语文',t:'甲',c:'2',b:1,n:1,period:'晚自习'}],plan:[]};
+ for(const [s,t,reason] of [['语文','甲','教师 甲'],['数学','乙','科目 数学']]){
+  Object.assign(p.tasks[1],{s,t});
+  const result=E.solve([p],[],false,1000);
+  assert.ok(!result.best);assert.ok(result.errors.join().includes(reason));assert.match(result.errors.join(),/最多 2 节/);
+ }
+ Object.assign(p.tasks[1],{s:'数学',t:'甲',c:'3',n:2});
+ assert.ok(E.solve([p],[],false,1000).best);
+ p.tasks=[{...p.tasks[0],n:3,b:3}];
+ assert.ok(!E.solve([p],[],false,1000).best);
+});
+test('19 班 12 天 892 节晚自习，半对锁定、教师跨班与禁排下无超限且尽量只留奇数单节',()=>{
+ const p={name:'样本',mutex:[],tasks:[],plan:[],rules:[],days:Array.from({length:12},()=>['18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45'])};
+ for(let c=0;c<19;c++){
+  const hours=c<14?[10,8,8,6,6,5,5]:[8,8,8,6,6,5,3];
+  for(const [j,n] of hours.entries())p.tasks.push({id:'c'+c+'_'+j,c:String(c+1),s:'科'+j,t:'师'+Math.floor(c/3)+'_'+j,n,b:1,period:'晚自习'});
+  if(c>=14)p.rules.push({by:'c',target:String(c+1),slots:p.days[6].map(t=>'6@'+t)});
+  for(const d of [1,4])p.plan.push({id:'c'+c+'_'+((c+d)%5),d,k:(d+c)%4,lock:true});
+ }
+ for(let i=0;i<7;i++)p.rules.push({by:'t',target:'师'+i+'_0',slots:['0@18:00-18:45','2@20:00-20:45','8@21:00-21:45']});
+ const r=E.solve([p],[],false,5000);
+ assert.ok(r.best,r.errors.join());assert.ok(E.audit(r.best,[],false).ok);
+ const t=r.best[0],groups=E.eveningReport(t);
+ assert.equal(t.plan.length,892);assert.deepEqual(E.eveningIssues(t),[]);
+ assert.equal(t.plan.filter(x=>x.lock).length,38);
+ assert.equal(groups.filter(g=>g.even).reduce((a,g)=>a+g.pairs,0),356);
+ assert.equal(groups.reduce((a,g)=>a+g.singles.length,0),38);
+});
 test('晚自习按班级和教师汇总计划，同科换老师不算连排，跨任务和合班按实际教师计入',()=>{
  const p={days:[['08:00-08:45','18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']],tasks:[],plan:[]};
  for(const [k,t] of ['甲','甲','乙','甲','甲'].entries()){
@@ -261,7 +311,7 @@ test('晚自习按班级和教师汇总计划，同科换老师不算连排，�
 test('已有零散的晚自习按偶数计划重新配对，跨班教师、锁定及白天课时不变',()=>{
  const p={name:'晚课',mutex:[],tasks:[],plan:[],days:Array.from({length:6},()=>['08:00-08:45','18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45'])};
  for(let c=0;c<6;c++){
-  for(let i=0;i<4;i++)p.tasks.push({id:c+'_'+i,c:String(c),s:'数学',t:'师'+Math.floor(c/2)+'_'+i,n:6,b:1,hours:[0,0,6]});
+  for(let i=0;i<4;i++)p.tasks.push({id:c+'_'+i,c:String(c),s:['数学','语文','外语','物理'][i],t:'师'+Math.floor(c/2)+'_'+i,n:6,b:1,hours:[0,0,6]});
   for(let d=0;d<6;d++)for(let k=1;k<=4;k++)p.plan.push({id:c+'_'+((k+c)%4),d,k,lock:d===0&&k===1});
   p.tasks.push({id:'day'+c,c:String(c),s:'数学',t:'师'+Math.floor(c/2)+'_0',n:1,b:1,period:'正课'});
   p.plan.push({id:'day'+c,d:c,k:0,lock:false});

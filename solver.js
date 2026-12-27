@@ -1,5 +1,12 @@
 'use strict';
-function makeSolver({prepare,audit,period,scoped,category,periods,allocation,readingReport,classBanIssues,coreSubject,nightOwner,nightRuns,eveningReport},matchClasses){
+function makeSolver({prepare:buildState,period,scoped,category,periods,allocation,readingReport,classBanIssues,coreSubject,nightOwner,nightRuns,eveningReport},matchClasses){
+ // Keep old workspaces readable, but apply the nightly limit to every
+ // automatic path, including repairs, individual moves and final checks.
+ const prepare=(tables,rooms,use)=>buildState(tables,rooms,use,true);
+ function complete(tables,rooms,use){
+  const state=prepare(tables,rooms,use);
+  return !state.errors.length&&!state.missing.length;
+ }
  function nightRank(table){
   const score=[0,0,0,0];
   for(const g of eveningReport(table)){
@@ -93,6 +100,12 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
      const row=rows[d],ks=keys[d];
      let cost=0;
      if(night){
+      const daily=new Map();
+      for(const k of ks)if(row[k])for(const key of row[k].q.nightKeys){
+       const count=(daily.get(key)||0)+1;
+       if(count>2)return Infinity;
+       daily.set(key,count);
+      }
       nightRuns(ks,row,(x,y,aligned)=>{
        if(!y)cost+=priority.has(x.q.t)?1000000:1000;
        else cost+=(aligned?0:5)+(x.q.s===y.q.s?0:1);
@@ -191,7 +204,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
   if(!changes)return;
   const output=tables.map(p=>({...p,plan:[]}));
   for(const {q,d,k,lock} of state.items)output[q.i].plan.push({id:q.id,d,k,lock:!!lock});
-  if(!audit(output,rooms,use).ok)return;
+  if(!complete(output,rooms,use))return;
   return {output,changes};
  }
  function solve(tables,rooms,use,ms=5000,progress=()=>{},scope=''){
@@ -364,7 +377,32 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
    }
   }
   for(const [key,a] of loads)if(a.n>a.set.size)errors.push(key+' 需 '+a.n+' 节，可用 '+a.set.size+' 节');
-  for(const j of jobs)if(j.opts.filter(x=>!check(x)).length<j.left)errors.push(j.q.name+' 可用位置不足，请检查锁定、场地或禁排');
+  const nightDemand=new Map();
+  for(const j of jobs){
+   const free=j.opts.filter(x=>!check(x)),q=j.q;
+   if(free.length<j.left)errors.push(q.name+' 可用位置不足，请检查锁定、场地或禁排');
+   if(!j.opts.length||!j.opts.every(x=>x.list.every((_,h)=>period(base[q.i],x.d,x.k+h)==='晚上')))continue;
+   for(const c of q.groups)for(const what of q.nightKeys){
+    const key=JSON.stringify([c,what]);
+    if(!nightDemand.has(key))nightDemand.set(key,{c,what,n:0,days:new Map()});
+    const demand=nightDemand.get(key);
+    demand.n+=j.left*q.b;
+    for(const x of free){
+     if(!demand.days.has(x.d))demand.days.set(x.d,new Set());
+     for(const t of x.list)demand.days.get(x.d).add(t);
+    }
+   }
+  }
+  for(const {c,what,n,days} of nightDemand.values()){
+   let capacity=0;
+   for(const [d,slots] of days){
+    let left=2;
+    for(const y of used[d])if(y.q.groups.includes(c)&&y.q.nightKeys.includes(what))
+     left-=y.list.filter((_,h)=>period(base[y.q.i],d,y.k+h)==='晚上').length;
+    capacity+=Math.min(slots.size,Math.max(0,left));
+   }
+   if(n>capacity)errors.push(c+' · '+what+' 晚自习每晚最多 2 节，待排 '+n+' 节，仅剩 '+capacity+' 个可用位置，请核对计划、锁定和禁排。');
+  }
   if(errors.length)return {errors};
   if(Date.now()>=end)return {errors:['时间已到，尚未找到合格方案，可增加时间重试']};
   report('排课',locked,jobs[0]?.q,{},true);
@@ -411,7 +449,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
       else if(trial>8)break;
      }
      const out=[{...p,plan:items.map((x,i)=>({...plan[i],d:x.d,k:x.k}))}];
-     if(audit(out,rooms,use).ok)return {best:out,errors:[],elapsed:Date.now()-start,nodes:steps};
+     if(complete(out,rooms,use))return {best:out,errors:[],elapsed:Date.now()-start,nodes:steps};
      return;
     }
     const focus=bad?[bad]:movable.filter(x=>failed[0].groups.some(g=>g.includes(x.q)));
@@ -515,7 +553,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
     if(sum<score){
      const out=base.map(p=>({...p,plan:p.plan.slice()}));
      for(const {q,d,k} of stack)out[q.i].plan.push({id:q.id,d,k,lock:false});
-     if(audit(out,rooms,use).ok){best=out;score=sum;firstMs??=Date.now()-start}
+     if(complete(out,rooms,use)){best=out;score=sum;firstMs??=Date.now()-start}
     }
     return true;
    }

@@ -320,7 +320,11 @@ assert.match(ui.main.innerHTML,/第 3、5 天不排早读/);
 run('p.plan=originalReadingPlan;delete p.readingDays;openTable(0,1)');
 const review=run(`arrangementSummary({days:[['08:00-08:45','09:00-09:45','18:00-18:45','19:00-19:45','20:00-20:45']],
  tasks:[{id:'a',s:'示例',c:'01',b:1,t:'甲',n:5}],plan:[0,1,2,3,4].map(k=>({d:0,k,id:'a'}))})`);
-assert.match(review,/正课共 1 组，已连排 1 组/);assert.match(review,/晚自习同科连排 1 对，另有 1 节未配对/);
+assert.match(review,/正课共 1 组，已连排 1 组/);assert.match(review,/晚自习同班同师连排 1 对，另有 1 节未配对/);
+const nightReview=run(`arrangementSummary({days:[['19:00-19:45'],['19:00-19:45']],slotNames:{'晚上1':'晚一'},
+ tasks:[{id:'a',s:'语文',c:'01',b:1,t:'<甲>',n:2}],plan:[{id:'a',d:0,k:0,lock:true},{id:'a',d:1,k:0}]},'晚自习')`);
+assert.match(nightReview,/偶数节晚自习计划 · 已连排 0 \/ 1 对/);
+assert.match(nightReview,/01班 · &lt;甲&gt; · 语文.*第 1 天 晚一（锁定）.*第 2 天 晚一/);
 const coverage=run(`arrangementSummary({days:[['07:00-07:45','08:00-08:45'],['08:00-08:45']],
  tasks:[{id:'a',s:'英语',c:'01',b:1,t:'甲',n:2,hours:[1,1,0]}],plan:[{id:'a',d:0,k:0},{id:'a',d:1,k:0}]})`);
 assert.match(coverage,/正课每日覆盖 · 1 \/ 2/);

@@ -84,6 +84,63 @@ function engine(){
   }
   return result;
  }
+ // Pair within a class by assigned teacher. Unstaffed activities never
+ // match unrelated activities simply because both teacher fields are blank.
+ const nightOwner=q=>q.t?'t:'+q.t:'s:'+q.s;
+ function nightRuns(keys,row,visit){
+  // Match disjoint neighbors within a continuous run, preferring 1–2,
+  // 3–4, etc. A run on 2–3 still counts when the outer slots are blocked.
+  let offset=0;
+  for(let i=0;i<keys.length;){
+   if(i&&keys[i]!==keys[i-1]+1)offset=i;
+   const x=row[keys[i]];
+   if(!x){i++;continue}
+   const owner=nightOwner(x.q);
+   let end=i+1;
+   while(end<keys.length&&keys[end]===keys[end-1]+1&&row[keys[end]]&&nightOwner(row[keys[end]].q)===owner)end++;
+   if((end-i)%2&&(i-offset)%2)visit(row[keys[i++]]);
+   for(;i+1<end;i+=2)visit(row[keys[i]],row[keys[i+1]],(i-offset)%2===0);
+   if(i<end)visit(row[keys[i++]]);
+  }
+ }
+ function eveningReport(p){
+  const counts=allocation(p),tasks=new Map(p.tasks.map(q=>[q.id,q])),classes=new Map();
+  const keys=p.days.map((day,d)=>day.map((_,k)=>k).filter(k=>period(p,d,k)==='晚上'));
+  function record(c,q){
+   if(!classes.has(c))classes.set(c,{groups:new Map(),rows:new Map()});
+   const {groups}=classes.get(c),id=nightOwner(q);
+   if(!groups.has(id))groups.set(id,{c,t:q.t,subjects:new Set(),n:0,placed:0,pairs:0,aligned:0,same:0,singles:[]});
+   const group=groups.get(id);
+   group.subjects.add(q.s);
+   return group;
+  }
+  for(const q of p.tasks){
+   const n=counts.get(q.id)[2];
+   if(n)for(const c of split(q.c))record(c,q).n+=n;
+  }
+  for(const x of p.plan){
+   const q=tasks.get(x.id);
+   for(let k=x.k;k<x.k+q.b;k++)if(period(p,x.d,k)==='晚上')for(const c of split(q.c)){
+    const group=record(c,q),{rows}=classes.get(c);
+    group.placed++;
+    if(!rows.has(x.d))rows.set(x.d,[]);
+    const row=rows.get(x.d),entry={d:x.d,k,lock:!!x.lock};
+    if(row[k])group.singles.push(entry);
+    else row[k]={q,group,entry};
+   }
+  }
+  const result=[];
+  for(const {groups,rows} of classes.values()){
+   for(const [d,row] of rows)nightRuns(keys[d],row,(x,y,aligned)=>{
+    const g=x.group;
+    if(!y){g.singles.push(x.entry);return}
+    g.pairs++;if(aligned)g.aligned++;
+    if(x.q.s===y.q.s)g.same++;
+   });
+   for(const g of groups.values())result.push({...g,subjects:[...g.subjects],even:!!g.t&&g.n>0&&g.n%2===0});
+  }
+  return result;
+ }
  // Use the imported master's reading calendar for its related draft.
  // An explicit calendar, including [] to opt out, always takes priority.
  function upgradeReading(db){
@@ -542,6 +599,6 @@ function engine(){
    return other;
   };
  }
- return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,classBanIssues,matches,restricted,swapper,boardStatus,fixActivities,coreSubject,dailyCoverage};
+ return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,classBanIssues,matches,restricted,swapper,boardStatus,fixActivities,coreSubject,dailyCoverage,nightOwner,nightRuns,eveningReport};
 }
 if(typeof module!=='undefined'){const core=engine();module.exports={...core,solve:require('./solver')(core)}}

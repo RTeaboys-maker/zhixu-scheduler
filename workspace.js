@@ -236,19 +236,12 @@ function arrangementSummary(t,scope=''){
   const complete=readings.filter(v=>!v.missing.length&&!v.extra.length).length;
   lines.push(readingSummary(t)+'已排齐 '+complete+' / '+readings.length+' 个班。');
  }
- let reg=0,joined=0,pairs=0,evening=0;
+ let reg=0,joined=0;
  for(const [d,day] of cells.entries())for(const c of classes){
   const regular=new Map();
-  let prev;
   for(const [k,cell] of day.entries()){
    const part=E.period(t,d,k),s=cell.find(x=>x.cs.includes(c))?.q.s;
-   if(part==='晚上'){
-    if(s)evening++;
-    if(prev){if(s&&s===prev.s)pairs++;prev=null}else prev={s};
-    continue;
-   }
-   prev=null;
-   if(!s||part==='早读')continue;
+   if(!s||part==='早读'||part==='晚上')continue;
    if(!regular.has(s))regular.set(s,[]);
    regular.get(s).push({k,part});
   }
@@ -258,7 +251,6 @@ function arrangementSummary(t,scope=''){
   }
  }
  if(reg&&(!scope||scope==='正课'))lines.push('同班同日重复的正课共 '+reg+' 组，已连排 '+joined+' 组。');
- if(evening&&(!scope||scope==='晚自习'))lines.push('晚自习同科连排 '+pairs+' 对，另有 '+(evening-2*pairs)+' 节未配对。');
  const coverage=!scope||scope==='正课'?E.dailyCoverage(t):[];
  let details='';
  if(coverage.length){
@@ -268,6 +260,22 @@ function arrangementSummary(t,scope=''){
   if(miss.length){
    const list=miss.map(x=>classLabel(x.c)+' · '+x.s+'　覆盖 '+x.covered+' / '+x.days+' 天，缺第 '+x.missing.map(d=>d+1).join('、')+' 天'+(x.n<x.days?'（正课计划仅 '+x.n+' 节）':''));
    details='<details><summary>查看未覆盖日期（'+miss.length+' 项班级学科组合，不计作硬性冲突）</summary><pre>'+esc(list.join('\n'))+'</pre></details>';
+  }
+ }
+ const evening=!scope||scope==='晚自习'?E.eveningReport(t):[];
+ if(evening.length){
+  const sum=(rows,key)=>rows.reduce((v,g)=>v+g[key],0);
+  const pairs=sum(evening,'pairs'),singles=sum(evening,'placed')-2*pairs,even=evening.filter(g=>g.even);
+  lines.push('晚自习同班同师连排 '+pairs+' 对，另有 '+singles+' 节未配对。无教师活动按同名配对，合班分班计。');
+  if(even.length)lines.push('偶数节晚自习计划 · 已连排 '+sum(even,'pairs')+' / '+sum(even,'n')/2+' 对（按班级和教师统计）。');
+  const loose=evening.filter(g=>g.singles.length).sort((a,b)=>Number(b.even)-Number(a.even)||b.singles.length-a.singles.length);
+  if(loose.length){
+   const slots=E.slotInfo(t);
+   const list=loose.map(g=>{
+    const when=g.singles.sort((a,b)=>a.d-b.d||a.k-b.k).map(x=>'第 '+(x.d+1)+' 天 '+slots[x.d][x.k].label+(x.lock?'（锁定）':''));
+    return classLabel(g.c)+' · '+(g.t||'无教师活动')+' · '+g.subjects.join('/')+'　计划 '+g.n+' 节，已连排 '+g.pairs+' 对，单节 '+when.join('、');
+   });
+   details+='<details><summary>查看晚自习未配对明细（偶数节计划优先）</summary><p>单节可能受奇数课时、锁定或禁排等限制，不计作硬性冲突。</p><pre>'+esc(list.join('\n'))+'</pre></details>';
   }
  }
  return lines.length?'<div class="card"><b>早读、正课与连排核对</b>'+lines.map(s=>'<div>'+esc(s)+'</div>').join('')+details+'</div>':'';

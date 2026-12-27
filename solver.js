@@ -1,5 +1,20 @@
 'use strict';
-function makeSolver({prepare,audit,period,scoped,category,periods,allocation,readingReport,classBanIssues,coreSubject},matchClasses){
+function makeSolver({prepare,audit,period,scoped,category,periods,allocation,readingReport,classBanIssues,coreSubject,nightOwner,nightRuns,eveningReport},matchClasses){
+ function nightRank(table){
+  const score=[0,0,0,0];
+  for(const g of eveningReport(table)){
+   const lost=Math.max(0,Math.floor(g.n/2)-g.pairs);
+   if(g.even)score[0]+=lost;
+   score[1]+=lost;
+   score[2]+=g.pairs-g.aligned;
+   score[3]+=g.pairs-g.same;
+  }
+  return score;
+ }
+ function betterNight(a,b){
+  const i=a.findIndex((v,i)=>v!==b[i]);
+  return i>=0&&a[i]<b[i];
+ }
  // Optimize only within each class and time band. A swap can change
  // the order of a day without changing the weekly subject totals.
  function compact(tables,rooms,use,end,report){
@@ -9,11 +24,19 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
   const sizes=tables.map(p=>p.days.reduce((n,day)=>n+day.length,0));
   const total=state.items.reduce((n,x)=>n+x.q.b,0);
   const fixedDays=new Map();
+  const fixedEvenings=new Map();
+  const even=tables.map((t,i)=>new Set(bands[i].some(day=>day.includes('晚上'))?
+   eveningReport(t).filter(g=>g.even).map(g=>JSON.stringify([g.c,g.t])):[]));
   for(const q of state.tasks)q.core=coreSubject(q.s);
   for(const x of state.items){
    const {q}=x,p=tables[q.i];
    if(sizes[q.i]>1500)continue;
    if(q.groups.length!==1||q.b!==1){
+    for(let k=x.k;k<x.k+q.b;k++)if(bands[q.i][x.d][k]==='晚上')for(const c of q.groups){
+     const key=JSON.stringify([q.i,c]);
+     if(!fixedEvenings.has(key))fixedEvenings.set(key,[]);
+     fixedEvenings.get(key).push({q,d:x.d,k,lock:true});
+    }
     // A combined class or a multi-period block contributes to coverage,
     // even though it cannot participate in a single-slot exchange.
     if(q.core&&bands[q.i][x.d].slice(x.k,x.k+q.b).some(v=>v==='上午'||v==='下午')){
@@ -33,9 +56,12 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
   let changes=0;
   for(const {p,i,entries} of classes.values()){
    if(Date.now()>=end)break;
-   if(entries.length===1&&!fixedDays.size)continue;
+   const classKey=JSON.stringify([i,entries[0].q.c]);
+   if(entries.length===1&&!fixedDays.size&&!fixedEvenings.has(classKey))continue;
    const rows=p.days.map(day=>Array(day.length).fill(null));
    for(const x of entries)rows[x.d][x.k]=x;
+   for(const x of fixedEvenings.get(classKey)||[]){rows[x.d][x.k]=x;protectedItems.add(x)}
+   const priority=new Set(entries.filter(x=>even[i].has(JSON.stringify([x.q.c,x.q.t]))).map(x=>x.q.t));
    const parts=bands[i];
    const fixed=rows.map((_,d)=>fixedDays.get(JSON.stringify([i,entries[0].q.c,d])));
    // Keep enough actual pairs for explicit double-period rules.
@@ -50,12 +76,15 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
     const keys=rows.map((row,d)=>row.map((_,k)=>k).filter(k=>night?parts[d][k]==='晚上':['上午','下午'].includes(parts[d][k])));
     const slots=keys.flatMap((ks,d)=>ks.map(k=>({d,k})));
     if(!slots.length)continue;
-    const peer=rows.map(()=>[]);
-    if(night)for(const [d,ks] of keys.entries()){
-     for(let j=1;j<ks.length;j++)if(ks[j]===ks[j-1]+1){
-      peer[d][ks[j]]=ks[j-1];peer[d][ks[j-1]]=ks[j];j++;
+    const identity=x=>x&&(night?nightOwner(x.q):x.q.s);
+    const neighbors=(d,k)=>[k-1,k+1].filter(j=>parts[d][j]===parts[d][k]);
+    const partner=keys.map(ks=>{
+     const peers=[];
+     for(let i=1;i<ks.length;i++)if(ks[i]===ks[i-1]+1){
+      peers[ks[i]]=ks[i-1];peers[ks[i-1]]=ks[i];i++;
      }
-    }
+     return peers;
+    });
     // One extra covered subject-day outranks all spacing changes on the
     // at most three days touched by an exchange (max 48 slots per day).
     const repeatCost=1000000;
@@ -64,7 +93,10 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
      const row=rows[d],ks=keys[d];
      let cost=0;
      if(night){
-      for(const k of ks)if(row[k]&&row[k]?.q.s!==row[peer[d][k]]?.q.s)cost++;
+      nightRuns(ks,row,(x,y,aligned)=>{
+       if(!y)cost+=priority.has(x.q.t)?1000000:1000;
+       else cost+=(aligned?0:5)+(x.q.s===y.q.s?0:1);
+      });
       return cost;
      }
      const seen=new Set(fixed[d]);
@@ -88,9 +120,9 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
     const move=(x,d,k)=>{x.d=d;x.k=k;state.put(x)};
     function swap(a,b,c,cover=false){
      const {d,k}=a,{d:e,k:h}=b,x=rows[d][k],y=rows[e][h];
-     if(!x||protectedItems.has(x)||protectedItems.has(y)||x.q.s===y?.q.s)return false;
+     if(!x||protectedItems.has(x)||protectedItems.has(y)||identity(x)===identity(y))return false;
      const z=c?rows[c.d][c.k]:y;
-     if(c&&(protectedItems.has(z)||z?.q.s===y?.q.s||z?.q.s===x.q.s))return false;
+     if(c&&(protectedItems.has(z)||identity(z)===identity(y)||identity(z)===identity(x)))return false;
      rows[d][k]=z;rows[e][h]=x;
      if(c)rows[c.d][c.k]=y;
      const third=c&&c.d!==d&&c.d!==e;
@@ -115,7 +147,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
       if(Date.now()>=end)break;
       const {d,k}=a,x=rows[d][k];
       if(!x||protectedItems.has(x)||scores[d]<(night?1:50))continue;
-      const s=x.q.s;
+      const s=identity(x);
       if(!night&&x.q.core&&hasSubject(d,x.q.core,x)){
        const targets=keys.map((ks,e)=>e!==d&&ks.length&&!hasSubject(e,x.q.core));
        if(targets.some(Boolean)){
@@ -135,20 +167,19 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
        }
       }
       if(night){
-       if(rows[d][peer[d][k]]?.q.s===s)continue;
+       if(identity(rows[d][partner[d][k]])===s)continue;
       }else if(!keys[d].some(h=>rows[d][h]?.q.s===s&&h!==k&&(Math.abs(h-k)>1||parts[d][k]!==parts[d][h])))continue;
       report(night?'晚自习连排':'同科连排',total,x.q,{feasible:true});
       // Reorder the same day first, then consider other days.
       if(keys[d].some(h=>swap(a,{d,k:h})))continue;
-      if(slots.some(b=>b.d!==d&&(!night||rows[b.d][peer[b.d][b.k]]?.q.s===s)&&swap(a,b)))continue;
+      if(slots.some(b=>b.d!==d&&(!night||neighbors(b.d,b.k).some(j=>identity(rows[b.d][j])===s))&&swap(a,b)))continue;
       // If a direct exchange blocks a teacher, try moving the displaced
       // lesson through a third slot. The destination must complete a pair.
       for(const b of slots){
        if(Date.now()>=end)break;
        const {d:e,k:h}=b,y=rows[e][h];
-       if(!y||y.q.s===s||protectedItems.has(y))continue;
-       const neighbors=night?[peer[e][h]]:[h-1,h+1].filter(j=>parts[e][h]===parts[e][j]);
-       if(!neighbors.some(j=>rows[e][j]?.q.s===s&&rows[e][j]!==x))continue;
+       if(!y||identity(y)===s||protectedItems.has(y))continue;
+       if(!neighbors(e,h).some(j=>identity(rows[e][j])===s&&rows[e][j]!==x))continue;
        if(state.check({q:x.q,d:e,k:h},new Set([y])))continue;
        if(slots.some(c=>c!==a&&c!==b&&swap(a,b,c)))break;
       }
@@ -337,10 +368,12 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
   if(errors.length)return {errors};
   if(Date.now()>=end)return {errors:['时间已到，尚未找到合格方案，可增加时间重试']};
   report('排课',locked,jobs[0]?.q,{},true);
+  const nightOnly=tables.length===1&&(tasks.every(q=>q.period==='晚自习')||
+   tables[0].days.every((day,d)=>day.every((_,k)=>period(tables[0],d,k)==='晚上')));
   // Large, fully populated imported timetables can often be repaired with
   // single-class swaps. No mutation reaches the input or the fallback search.
   function repair(){
-   if(tables.length!==1||tables[0].plan.length<100||tasks.some(q=>q.b!==1||q.groups.length!==1))return;
+   if(tables.length!==1||(!nightOnly&&tables[0].plan.length<100)||tasks.some(q=>q.b!==1||q.groups.length!==1))return;
    const p=tables[0],dict=new Map(tasks.map(q=>[q.id,q]));
    const plan=p.plan.map(x=>({...x})),state=prepare([{...p,plan}],rooms,use);
    if(state.missing.length||plan.length!==tasks.reduce((n,q)=>n+q.n,0))return;
@@ -367,7 +400,7 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
     if(!bad&&!failed.length){
      // Keep daily subject and teacher loads at least as balanced.
      const penalty=x=>days[x.d].reduce((sum,y)=>sum+(y.q.s===x.q.s&&x.q.c===y.q.c?15:0)+(x.q.t&&x.q.t===y.q.t?2:0),0);
-     for(let trial=0;trial<80&&movable.length&&Date.now()<Math.min(limit,optEnd);trial++){
+     for(let trial=0;!nightOnly&&trial<80&&movable.length&&Date.now()<Math.min(limit,optEnd);trial++){
       const a=movable[Math.floor(Math.random()*movable.length)];
       const pool=movable.filter(b=>b.q.c===a.q.c&&a.q!==b.q);
       const b=pool[Math.floor(Math.random()*pool.length)];
@@ -414,8 +447,9 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
    return result;
   }
   const repaired=repair();
-  if(repaired)return finish(repaired);
-  if(matchClasses&&tables.length===1&&(large||total>=80)&&jobs.length&&Date.now()<end){
+  const existing=repaired&&nightOnly?nightRank(repaired.best[0]):null;
+  if(repaired&&(!nightOnly||existing.every(v=>v===0)))return finish(repaired);
+  if(matchClasses&&tables.length===1&&(nightOnly||large||total>=80)&&jobs.length&&Date.now()<end){
    const p=tables[0],dict=new Map(tasks.map(q=>[q.id,q]));
    const validate=plan=>{
     const s=prepare([{...p,plan}],rooms,use);
@@ -423,12 +457,14 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
     for(const x of s.items)x.q=dict.get(x.q.id);
     return constraints.every(r=>satisfied(r,s.used));
    };
-   const result=matchClasses({table:p,rooms,use,tasks,jobs,constraints,period,coreSubject,deadline:Date.now()+(end-Date.now())*0.7,optEnd,report,validate});
+   const result=matchClasses({table:p,rooms,use,tasks,jobs,constraints,period,coreSubject,nightOwner,nightOnly,nightRank,betterNight,deadline:Date.now()+(end-Date.now())*0.7,optEnd,report,validate});
    if(result){
     const {plan,firstAt,changes,attempt}=result;
+    if(existing&&!betterNight(result.rank,existing))return finish(repaired);
     return finish({best:[{...p,plan}],errors:[],elapsed:Date.now()-start,firstMs:firstAt-start,changes,attempt});
    }
   }
+  if(repaired)return finish(repaired);
   let best=null,score=Infinity,nodes=0,deep=0,placed=locked,firstMs,blocked='',timeout=false;
   const stack=[];
   for(const q of tasks)q.core=coreSubject(q.s);
@@ -440,12 +476,13 @@ function makeSolver({prepare,audit,period,scoped,category,periods,allocation,rea
     if(core&&y.q.core===core&&category(base[y.q.i],y.d,y.k)==='正课'){
      for(const c of y.q.groups)if(x.q.groups.includes(c))covered.add(c);
     }
-    if(y.q.s===x.q.s&&y.q.groups.some(c=>x.q.groups.includes(c))){
+    if((y.q.s===x.q.s||x.q.t&&x.q.t===y.q.t)&&y.q.groups.some(c=>x.q.groups.includes(c))){
      const part=period(base[x.q.i],x.d,x.k),other=period(base[y.q.i],y.d,y.k);
-     if(part===other){
+     const match=part==='晚上'?nightOwner(x.q)===nightOwner(y.q):y.q.s===x.q.s;
+     if(match&&part===other){
       const adjacent=x.k+x.q.b===y.k||y.k+y.q.b===x.k;
       v+=adjacent?(part==='晚上'?-95:-14):60;
-     }else if(['上午','下午'].includes(part)&&['上午','下午'].includes(other))v+=60;
+     }else if(match&&['上午','下午'].includes(part)&&['上午','下午'].includes(other))v+=60;
     }
     if(y.q.t===x.q.t)v+=2;
     if(y.q.groups.some(c=>x.q.groups.includes(c)))v++;

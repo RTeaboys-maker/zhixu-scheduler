@@ -240,6 +240,82 @@ test('只排早读也核对仅有正课、未单独登记班名的班级',()=>{
  const result=E.solve([p],[],false,1000,undefined,'早自习');
  assert.ok(!result.best);assert.match(result.errors.join(),/B 班需早读 1 节，任教计划为 0 节/);
 });
+test('晚自习按班级和教师汇总计划，同科换老师不算连排，跨任务和合班按实际教师计入',()=>{
+ const p={days:[['08:00-08:45','18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']],tasks:[],plan:[]};
+ for(const [k,t] of ['甲','甲','乙','甲','甲'].entries()){
+  const id=String(k);
+  p.tasks.push({id,c:'1+2',s:k===4?'阅读':'语文',t,n:1,b:1,hours:k?[0,0,1]:[0,1,0]});
+  p.plan.push({id,d:0,k,lock:k===1});
+ }
+ const report=E.eveningReport(p);
+ assert.equal(report.length,4);
+ for(const g of report){
+  assert.equal(g.n,g.t==='甲'?3:1);
+  assert.equal(g.pairs,g.t==='甲'?1:0);
+  assert.equal(g.singles.length,1);
+  assert.equal(g.singles[0].k,g.t==='甲'?1:2);
+  assert.equal(g.singles[0].lock,g.t==='甲');
+  assert.equal(g.even,false);
+ }
+});
+test('已有零散的晚自习按偶数计划重新配对，跨班教师、锁定及白天课时不变',()=>{
+ const p={name:'晚课',mutex:[],tasks:[],plan:[],days:Array.from({length:6},()=>['08:00-08:45','18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45'])};
+ for(let c=0;c<6;c++){
+  for(let i=0;i<4;i++)p.tasks.push({id:c+'_'+i,c:String(c),s:'数学',t:'师'+Math.floor(c/2)+'_'+i,n:6,b:1,hours:[0,0,6]});
+  for(let d=0;d<6;d++)for(let k=1;k<=4;k++)p.plan.push({id:c+'_'+((k+c)%4),d,k,lock:d===0&&k===1});
+  p.tasks.push({id:'day'+c,c:String(c),s:'数学',t:'师'+Math.floor(c/2)+'_0',n:1,b:1,period:'正课'});
+  p.plan.push({id:'day'+c,d:c,k:0,lock:false});
+ }
+ const original=structuredClone(p);
+ assert.ok(E.audit([p],[],false).ok);
+ assert.ok(E.eveningReport(p).every(g=>g.pairs===0));
+ for(const scope of ['晚自习','']){
+  const result=E.solve([p],[],false,2000,undefined,scope);
+  assert.ok(result.best,result.errors.join());
+  assert.ok(E.audit(result.best,[],false).ok);
+  const [out]=result.best;
+  assert.ok(E.eveningReport(out).every(g=>g.even&&g.n===6&&g.pairs===3&&g.aligned===3));
+  for(const x of p.plan.filter(x=>x.lock))assert.deepEqual(out.plan.find(y=>y.id===x.id&&y.lock),x);
+  if(scope)assert.deepEqual(out.plan.filter(x=>x.k===0),p.plan.filter(x=>x.k===0));
+ }
+ assert.deepEqual(p,original);
+});
+test('只有一个完整晚自习时段时优先分配给偶数计划，不用奇数计划抢占',()=>{
+ const p={name:'只余一对',mutex:[],days:Array.from({length:4},()=>['18:00-18:45','19:00-19:45']),tasks:[],plan:[]};
+ for(const [id,n] of [['甲',3],['乙',2],['丙',1],['丁',1],['戊',1]])p.tasks.push({id,t:id,s:'自习',c:'1',b:1,n});
+ p.plan=['丙','丁','戊'].map((id,d)=>({id,d,k:0,lock:true}));
+ const r=E.solve([p],[],false,1000);
+ assert.ok(r.best,r.errors.join());assert.ok(E.audit(r.best,[],false).ok);
+ const [odd,even]=E.eveningReport(r.best[0]);
+ assert.equal(odd.pairs,0);assert.equal(even.pairs,1);
+});
+test('晚自习保留禁排、锁定单节和奇数余课，偶数计划无法配对时仍排齐',()=>{
+ const p={name:'优先',mutex:[],days:Array.from({length:3},()=>['18:00-18:45','19:00-19:45']),tasks:[],plan:[]};
+ for(const [id,n] of [['甲',2],['乙',3],['丙',1]])p.tasks.push({id,t:id,s:'自习',c:'1',b:1,n,period:'晚自习'});
+ p.plan=[{id:'丙',d:0,k:0,lock:true},{id:'乙',d:1,k:1,lock:true}];
+ p.rules=[{by:'t',target:'甲',slots:['0@19:00-19:45']}];
+ const r=E.solve([p],[],false,1000);
+ assert.ok(r.best,r.errors.join());assert.ok(E.audit(r.best,[],false).ok);
+ const [a,b,c]=E.eveningReport(r.best[0]);
+ assert.equal(a.pairs,1);assert.equal(b.pairs,1);assert.equal(b.singles.length,1);assert.equal(c.singles.length,1);
+ assert.ok(c.singles[0].lock);
+ p.rules.push({by:'t',target:'甲',slots:['2@18:00-18:45']});
+ const limited=E.solve([p],[],false,1000);
+ assert.ok(limited.best,limited.errors.join());assert.ok(E.audit(limited.best,[],false).ok);
+ assert.equal(E.eveningReport(limited.best[0])[0].singles.length,2);
+});
+test('同一位老师跨两项任务补齐锁定半对，只有晚二晚三可用时仍识别连续两节',()=>{
+ const p={name:'错位',mutex:[],tasks:[],plan:[],days:[['18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']]};
+ for(const id of ['a','b'])p.tasks.push({id,t:'甲',s:'语文',c:'1',b:1,n:1,period:'晚自习'});
+ p.plan=[{id:'a',d:0,k:1,lock:true}];
+ const regular=E.solve([p],[],false,1000);
+ assert.equal(E.eveningReport(regular.best[0])[0].aligned,1);
+ p.rules=[{by:'c',target:'1',slots:['0@18:00-18:45','0@21:00-21:45']}];
+ const [out]=E.solve([p],[],false,1000).best;
+ assert.ok(E.audit([out],[],false).ok);
+ const [g]=E.eveningReport(out);
+ assert.equal(g.pairs,1);assert.equal(g.aligned,0);
+});
 test('晚自习按晚一晚二、晚三晚四配对，保留奇数单节和其他时段',()=>{
  const p={name:'示例',mutex:[],days:Array.from({length:6},()=>['09:00-09:45','18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']),tasks:[],plan:[]};
  for(const c of ['1','2','3','4']){

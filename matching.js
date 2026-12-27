@@ -2,7 +2,7 @@
 // Single timetable with one class per single-period lesson. Match a class's
 // occurrences to slots via augmenting paths, reserving cross-class constraints
 // first. More general resources are handled by the main solver.
-function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,deadline,optEnd,report,validate}){
+function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,nightOwner,nightOnly,nightRank,betterNight,deadline,optEnd,report,validate}){
  if(tasks.some(q=>q.b!==1||q.groups.length!==1))return;
  const shared=table.mutex.length||tasks.some(q=>q.kids.length||use&&q.r);
  const mutex=new Map(tasks.map(q=>[q.t,table.mutex.filter(pair=>pair.includes(q.t)).flat().filter(t=>t!==q.t)]));
@@ -14,12 +14,14 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,deadl
   return id;
  }));
  if(slots.length>1500)return;
- const starts=new Set();
+ const starts=new Set(),buddy=[];
  for(const day of index){
   let offset=0;
   for(const id of day){
    if(slots[id].part!=='晚上'){offset=0;continue}
-   if(offset++%2===0&&slots[id+1]?.d===slots[id].d&&slots[id+1].part==='晚上')starts.add(id);
+   if(offset++%2===0&&slots[id+1]?.d===slots[id].d&&slots[id+1].part==='晚上'){
+    starts.add(id);buddy[id]=id+1;buddy[id+1]=id;
+   }
   }
  }
  const night=j=>j.ids.length&&j.ids.every(i=>slots[i].part==='晚上');
@@ -52,11 +54,23 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,deadl
   }
   return xs;
  };
- let first;
+ const hours=new Map(),teacherKey=q=>JSON.stringify([q.c,nightOwner(q)]);
+ if(nightOnly)for(const q of tasks)hours.set(teacherKey(q),(hours.get(teacherKey(q))||0)+q.n);
+ const priority=q=>nightOnly&&q.t&&hours.get(teacherKey(q))%2===0;
+ let first,winner;
  for(let attempt=1;attempt<=42&&Date.now()<deadline;attempt++){
+  if(winner&&(Date.now()>=optEnd||attempt>winner.attempt+10))break;
   const result=build(attempt);
-  if(result)return result;
+  if(!result)continue;
+  if(!nightOnly)return result;
+  result.rank=nightRank({...table,plan:result.plan});
+  if(!winner||betterNight(result.rank,winner.rank)){
+   result.firstAt=winner?.firstAt??result.firstAt;
+   winner=result;
+   if(result.rank.every(v=>v===0))break;
+  }
  }
+ return winner;
  function build(attempt){
   const occupied=new Map(),daily=new Map(),entries=[],movable=new Map();
   function resource(key){
@@ -150,6 +164,13 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,deadl
     if(j)reserve(j,i);
    }
    let n=Math.max(doubles.get(small)||0,doubles.get(large)||0);
+   if(nightOnly&&attempt<=32){
+    for(const i of [...new Set([...left,...right])]){
+     const pos=buddy[i];
+     const a=all.find(j=>j.q===small&&free(j,pos)),b=all.find(j=>j.q===large&&free(j,pos));
+     if(a&&b){reserve(a,pos);reserve(b,pos)}
+    }
+   }
    for(const j of all.filter(j=>j.q===small&&j.left).sort((a,b)=>b.left-a.left)){
     const other=all.find(v=>v.q===large&&v.band===j.band&&v.left>=j.left);
     if(!other)return;
@@ -180,22 +201,38 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,deadl
   for(const c of order){
    if(Date.now()>=deadline)return;
    // First match whole evening pairs to adjacent slots (1–2, 3–4, ...).
-   // Odd hours and positions beside locks go through the single-slot matcher.
+   // Complete half-locked pairs before reserving new pairs. Later attempts
+   // can release these preferences if an individual lesson needs that slot.
    if(attempt<=36){
     const evening=rows.get(c).filter(j=>night(j)&&j.left);
-    const requests=[],singles=[];
+    if(nightOnly&&attempt<=32){
+     const occupied=entries.filter(x=>x.q.c===c&&buddy[x.i]!==undefined);
+     for(const x of occupied){
+      const pos=buddy[x.i];
+      const candidates=evening.filter(j=>nightOwner(j.q)===nightOwner(x.q)&&free(j,pos));
+      const j=candidates.find(j=>j.q.s===x.q.s)||candidates[0];
+      if(j)reserve(j,pos);
+     }
+    }
+    const requests=[],singles=[],leftovers=new Map();
     function addPair(a,b){
      const options=[];
      for(const i of starts){
       if(free(a,i)&&free(b,i+1))options.push({i,a,b});
       else if(a!==b&&free(b,i)&&free(a,i+1))options.push({i,a:b,b:a});
      }
-     requests.push(randomize(options));
+     const same=nightOwner(a.q)===nightOwner(b.q);
+     requests.push({options:randomize(options),order:same?(priority(a.q)?0:1):2});
     }
     for(const j of evening){
      for(let n=0;n<Math.floor(j.left/2);n++)addPair(j,j);
-     if(j.left%2)singles.push(j);
+     if(j.left%2){
+      const key=nightOwner(j.q);
+      if(leftovers.has(key)){addPair(leftovers.get(key),j);leftovers.delete(key)}
+      else leftovers.set(key,j);
+     }
     }
+    singles.push(...leftovers.values());
     randomize(singles);
     while(singles.length>=2)addPair(singles.pop(),singles.pop());
     const pairs=new Map(),visited=new Set();
@@ -209,7 +246,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,deadl
      }
      return false;
     }
-    for(const options of requests.sort((a,b)=>a.length-b.length)){
+    for(const {options} of requests.sort((a,b)=>a.order-b.order||a.options.length-b.options.length)){
      visited.clear();allocate(options);
     }
     for(const {slot:{i,a,b}} of pairs.values()){reserve(a,i);reserve(b,i+1)}
@@ -259,6 +296,11 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,deadl
   const initial=plan();
   if(!validate(initial))return;
   const firstAt=Date.now();
+  if(nightOnly){
+   // Per-teacher daily load smoothing would split completed pairs again.
+   report('优化',entries.length,all[0]?.q,{attempt,feasible:true},attempt===1);
+   return {plan:initial,firstAt,changes:0,attempt};
+  }
   // Only accept swaps that reduce repeated subjects or teacher load
   // imbalance. Locked, synchronized and reserved double periods stay put.
   const pools=[...movable.values()];

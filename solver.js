@@ -1,5 +1,5 @@
 'use strict';
-function makeSolver({prepare:buildState,period,scoped,category,periods,allocation,readingReport,classBanIssues,coreSubject,nightOwner,nightRuns,eveningReport},matchClasses){
+function makeSolver({prepare:buildState,period,scoped,category,periods,allocation,readingReport,classBanIssues,coreSubject,nightOwner,nightRuns,eveningReport,nightNeighbors,eveningRepeats},matchClasses){
  // Keep old workspaces readable, but apply the nightly limit to every
  // automatic path, including repairs, individual moves and final checks.
  const prepare=(tables,rooms,use)=>buildState(tables,rooms,use,true);
@@ -7,14 +7,16 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
   const state=prepare(tables,rooms,use);
   return !state.errors.length&&!state.missing.length;
  }
- function nightRank(table){
-  const score=[0,0,0,0];
+ // Compare complete schedules lexicographically. Spacing cannot buy a
+ // better result at the expense of a pair, even on very large timetables.
+ function nightRank(table,score=[0,0,0,0,0]){
+  score[2]+=eveningRepeats(table).length;
   for(const g of eveningReport(table)){
    const lost=Math.max(0,Math.floor(g.n/2)-g.pairs);
-   if(g.even)score[0]+=lost;
-   score[1]+=lost;
-   score[2]+=g.pairs-g.aligned;
-   score[3]+=g.pairs-g.same;
+   score[0]+=lost;
+   if(g.even)score[1]+=lost;
+   score[3]+=g.pairs-g.aligned;
+   score[4]+=g.pairs-g.same;
   }
   return score;
  }
@@ -107,7 +109,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
        daily.set(key,count);
       }
       nightRuns(ks,row,(x,y,aligned)=>{
-       if(!y)cost+=priority.has(x.q.t)?1000000:1000;
+       if(!y)cost+=1000000+(priority.has(x.q.t)?1000:0);
        else cost+=(aligned?0:5)+(x.q.s===y.q.s?0:1);
       });
       return cost;
@@ -198,6 +200,60 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
       }
      }
      if(changes===before||Date.now()>=end)break;
+    }
+    if(!night||rows.length<2)continue;
+    // A single-slot swap cannot move a completed pair without breaking
+    // it. Exchange entire runs of equal length (or use a vacant interval).
+    const near=rows.map((_,d)=>nightNeighbors(d,rows.length));
+    const subjects=d=>new Set(keys[d].map(k=>rows[d][k]?.q.nightSubject).filter(Boolean));
+    const calendar=rows.map((_,d)=>subjects(d));
+    function overlap(d,except){
+     let count=0;
+     for(const e of near[d])if(e!==except)for(const s of calendar[d])if(calendar[e].has(s))count++;
+     return count;
+    }
+    function exchange(a,b){
+     const d=a.d,e=b.d;
+     if(d===e||a.ks.length!==b.ks.length)return false;
+     const left=a.ks.map(k=>rows[d][k]),right=b.ks.map(k=>rows[e][k]);
+     const before=overlap(d)+overlap(e,d);
+     function assign(xs,ys){
+      a.ks.forEach((k,j)=>rows[d][k]=xs[j]);
+      b.ks.forEach((k,j)=>rows[e][k]=ys[j]);
+      calendar[d]=subjects(d);calendar[e]=subjects(e);
+     }
+     assign(right,left);
+     if(overlap(d)+overlap(e,d)<before&&Number.isFinite(score(d)+score(e))){
+      const skip=new Set([...left,...right]);
+      const fits=(xs,to)=>xs.every((x,j)=>!x||!state.check({q:x.q,d:to.d,k:to.ks[j]},skip));
+      if(fits(left,b)&&fits(right,a)){
+       for(const x of skip)if(x)unplace(x);
+       left.forEach((x,j)=>move(x,e,b.ks[j]));
+       right.forEach((x,j)=>{if(x)move(x,d,a.ks[j])});
+       changes++;return true;
+      }
+     }
+     assign(left,right);
+     return false;
+    }
+    while(Date.now()<end){
+     const sources=[],targets=[];
+     keys.forEach((ks,d)=>{
+      const row=rows[d];
+      nightRuns(ks,row,(x,y)=>{
+       if(protectedItems.has(x)||protectedItems.has(y))return;
+       const unit={d,ks:y?[x.k,y.k]:[x.k]};
+       targets.push(unit);
+       if(near[d].some(e=>calendar[e].has(x.q.nightSubject)||y&&calendar[e].has(y.q.nightSubject)))sources.push(unit);
+      });
+      for(const k of ks)if(!row[k]){
+       targets.push({d,ks:[k]});
+       if(parts[d][k+1]==='晚上'&&!row[k+1])targets.push({d,ks:[k,k+1]});
+      }
+     });
+     if(!sources.length)break;
+     report('优化晚自习学科间隔',total,rows[sources[0].d][sources[0].ks[0]].q,{feasible:true});
+     if(!sources.some(a=>Date.now()<end&&targets.some(b=>exchange(a,b))))break;
     }
    }
   }
@@ -475,7 +531,10 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
     const dict=new Map(tasks.map(q=>[JSON.stringify([q.i,q.id]),q]));
     const days=used.map(()=>[]);
     improved.output.forEach((p,i)=>p.plan.forEach(x=>days[x.d].push({...x,q:dict.get(JSON.stringify([i,x.id]))})));
-    if(constraints.every(r=>satisfied(r,days))){
+    // Local reordering can improve alignment while spoiling a gap.
+    // Retain the better complete evening plan in that case.
+    if(constraints.every(r=>satisfied(r,days))&&
+       (!nightOnly||!betterNight(nightRank(result.best[0]),nightRank(improved.output[0])))){
      result.best=improved.output;
      result.changes=(result.changes||0)+improved.changes;
     }
@@ -495,7 +554,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
     for(const x of s.items)x.q=dict.get(x.q.id);
     return constraints.every(r=>satisfied(r,s.used));
    };
-   const result=matchClasses({table:p,rooms,use,tasks,jobs,constraints,period,coreSubject,nightOwner,nightOnly,nightRank,betterNight,deadline:Date.now()+(end-Date.now())*0.7,optEnd,report,validate});
+   const result=matchClasses({table:p,rooms,use,tasks,jobs,constraints,period,coreSubject,nightOwner,nightNeighbors,nightOnly,nightRank,betterNight,deadline:Date.now()+(end-Date.now())*0.7,optEnd,report,validate});
    if(result){
     const {plan,firstAt,changes,attempt}=result;
     if(existing&&!betterNight(result.rank,existing))return finish(repaired);
@@ -506,10 +565,19 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
   let best=null,score=Infinity,nodes=0,deep=0,placed=locked,firstMs,blocked='',timeout=false;
   const stack=[];
   for(const q of tasks)q.core=coreSubject(q.s);
+  const includesNight=x=>x.list.some((_,h)=>period(base[x.q.i],x.d,x.k+h)==='晚上');
+  const trackNights=jobs.some(j=>j.opts.some(includesNight));
+  let bestRank;
   function cost(x){
    let v=0;
    const core=x.q.core&&category(base[x.q.i],x.d,x.k)==='正课'?x.q.core:'';
    const covered=new Set();
+   if(x.q.nightSubject&&includesNight(x)){
+    for(const d of nightNeighbors(x.d,base[x.q.i].days.length)){
+     if(used[d].some(y=>y.q.i===x.q.i&&y.q.nightSubject===x.q.nightSubject&&
+      y.q.groups.some(c=>x.q.groups.includes(c))&&includesNight(y)))v+=12;
+    }
+   }
    for(const y of used[x.d]){
     if(core&&y.q.core===core&&category(base[y.q.i],y.d,y.k)==='正课'){
      for(const c of y.q.groups)if(x.q.groups.includes(c))covered.add(c);
@@ -550,10 +618,13 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
     if(free.length-z.left<slack){j=z;options=free;slack=free.length-z.left}
    }
    if(!j){
-    if(sum<score){
+    if(trackNights||sum<score){
      const out=base.map(p=>({...p,plan:p.plan.slice()}));
      for(const {q,d,k} of stack)out[q.i].plan.push({id:q.id,d,k,lock:false});
-     if(complete(out,rooms,use)){best=out;score=sum;firstMs??=Date.now()-start}
+     const rank=trackNights?out.reduce((v,p)=>nightRank(p,v),undefined):[];
+     if((!bestRank||betterNight(rank,bestRank)||sum<score&&!betterNight(bestRank,rank))&&complete(out,rooms,use)){
+      bestRank=rank;best=out;score=sum;firstMs??=Date.now()-start;
+     }
     }
     return true;
    }
@@ -571,7 +642,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
   }
   for(let r=0;r<12&&!timeout;r++){
    for(const j of jobs)for(let i=j.opts.length-1;i>0;i--){const k=Math.floor(Math.random()*(i+1));[j.opts[i],j.opts[k]]=[j.opts[k],j.opts[i]]}
-   if(!dfs(0)||score===0||!jobs.length)break;
+   if(!dfs(0)||(score===0&&bestRank.every(v=>v===0))||!jobs.length)break;
   }
   return finish({best,score,nodes,firstMs,elapsed:Date.now()-start,errors:best?[]:[timeout?'时间已到，尚未找到合格方案，可增加时间重试':'当前规则下未找到可行方案',blocked&&'受阻任务：'+blocked].filter(Boolean)});
  }

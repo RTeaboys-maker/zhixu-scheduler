@@ -87,6 +87,37 @@ function engine(){
  // Pair within a class by assigned teacher. Unstaffed activities never
  // match unrelated activities simply because both teacher fields are blank.
  const nightOwner=q=>q.t?'t:'+q.t:'s:'+q.s;
+ function nightSubject(q){
+  const s=(q.s||'').trim();
+  return s==='晚自习'||s==='自习'||q.activity?'':coreSubject(s)||s;
+ }
+ // Dates are calendar positions in the cycle. An evening off is a gap.
+ function nightNeighbors(d,n){
+  if(n<2)return [];
+  if(n===2)return [1-d];
+  return [(d+n-1)%n,(d+1)%n];
+ }
+ function eveningRepeats(p){
+  const n=p.days.length,byClass=new Map(),tasks=new Map(p.tasks.map(q=>[q.id,q]));
+  if(n<2)return [];
+  for(const x of p.plan){
+   const q=tasks.get(x.id);
+   if(!q||!p.days[x.d].slice(x.k,x.k+q.b).some((_,h)=>period(p,x.d,x.k+h)==='晚上'))continue;
+   const s=nightSubject(q);
+   if(!s)continue;
+   for(const c of split(q.c)){
+    const id=JSON.stringify([c,s]);
+    if(!byClass.has(id))byClass.set(id,{c,s,days:new Set()});
+    byClass.get(id).days.add(x.d);
+   }
+  }
+  const repeats=[];
+  for(const {c,s,days} of byClass.values())for(const d of days){
+   const next=(d+1)%n;
+   if(days.has(next)&&(n>2||d===0))repeats.push({c,s,d,next});
+  }
+  return repeats;
+ }
  function nightKeys(q){
   const keys=q.t?['教师 '+q.t]:[];
   // Generic study supervision has no named academic subject.
@@ -376,7 +407,7 @@ function engine(){
    const dict=new Map();
    for(const a of p.tasks){
     const q={...a,i,groups:split(a.c),kids:split(a.students),room:rooms.find(r=>r.name===a.r),name:p.name+' · '+a.c+' '+a.s+' '+a.t};
-    if(limitNights)q.nightKeys=nightKeys(q);
+    if(limitNights){q.nightKeys=nightKeys(q);q.nightSubject=nightSubject(q)}
     tasks.push(q);
     if(dict.has(a.id)||!a.id||!q.groups.length||!a.s||(!a.t&&!a.activity)||!Number.isInteger(a.n)||a.n<1||![1,2,3].includes(a.b)||a.n%a.b)err(q.name+'：任务或连排课时无效');
     if(use&&a.r&&(!q.room||!q.room.on||!(a.size>0)||Math.max(a.size,q.kids.length)>q.room.cap||q.room.subjects&&!split(q.room.subjects).includes(a.s))){
@@ -636,6 +667,6 @@ function engine(){
    return other;
   };
  }
- return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,classBanIssues,matches,restricted,swapper,boardStatus,fixActivities,coreSubject,dailyCoverage,nightOwner,nightRuns,eveningReport,eveningIssues};
+ return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,classBanIssues,matches,restricted,swapper,boardStatus,fixActivities,coreSubject,dailyCoverage,nightOwner,nightRuns,eveningReport,eveningIssues,nightNeighbors,eveningRepeats};
 }
 if(typeof module!=='undefined'){const core=engine();module.exports={...core,solve:require('./solver')(core)}}

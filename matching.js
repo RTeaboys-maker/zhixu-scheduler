@@ -2,7 +2,7 @@
 // Single timetable with one class per single-period lesson. Match a class's
 // occurrences to slots via augmenting paths, reserving cross-class constraints
 // first. More general resources are handled by the main solver.
-function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,nightOwner,nightOnly,nightRank,betterNight,deadline,optEnd,report,validate}){
+function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,nightOwner,nightNeighbors,nightOnly,nightRank,betterNight,deadline,optEnd,report,validate}){
  if(tasks.some(q=>q.b!==1||q.groups.length!==1))return;
  const shared=table.mutex.length||tasks.some(q=>q.kids.length||use&&q.r);
  const mutex=new Map(tasks.map(q=>[q.t,table.mutex.filter(pair=>pair.includes(q.t)).flat().filter(t=>t!==q.t)]));
@@ -25,6 +25,8 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
   }
  }
  const night=j=>j.ids.length&&j.ids.every(i=>slots[i].part==='晚上');
+ const neighbors=table.days.map((_,d)=>nightNeighbors(d,table.days.length));
+ const adjacent=i=>[buddy[i],i-1,i+1].filter((k,h,a)=>a.indexOf(k)===h&&slots[k]?.d===slots[i].d&&slots[k].part==='晚上');
  const dict=new Map(tasks.map(q=>[q.id,q]));
  // Count regular lessons by class and subject even for split teacher assignments.
  const distribution=new Map(),subjects=new Map();
@@ -87,7 +89,17 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
   const classSet=q=>resource('c'+q.c);
   const staffSet=q=>q.t&&resource('t'+q.t);
   const occupants=shared?slots.map(()=>new Set()):null;
-  const limits=new Map(),counters=new Map();
+  const limits=new Map(),counters=new Map(),calendar=new Map();
+  // Subject spacing is independent of who teaches each of its tasks.
+  for(const q of tasks)if(q.nightSubject){
+   const key=JSON.stringify([q.c,'间隔',q.nightSubject]);
+   if(!counters.has(key))counters.set(key,new Int32Array(table.days.length));
+   calendar.set(q,counters.get(key));
+  }
+  function repeat(q,d){
+   const days=calendar.get(q);
+   return !days||days[d]?0:neighbors[d].reduce((n,e)=>n+Number(days[e]>0),0);
+  }
   for(const q of tasks)limits.set(q,q.nightKeys.map(key=>{
    const id=JSON.stringify([q.c,key]);
    if(!counters.has(id))counters.set(id,new Int32Array(table.days.length));
@@ -112,7 +124,10 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
   const free=(j,i)=>j.left>0&&j.allowed.has(i)&&!classSet(j.q).has(i)&&available(j.q,i);
   function account(q,i,step){
    const d=slots[i].d;
-   if(slots[i].part==='晚上')for(const counts of limits.get(q))counts[d]+=step;
+   if(slots[i].part==='晚上'){
+    for(const counts of limits.get(q))counts[d]+=step;
+    if(calendar.has(q))calendar.get(q)[d]+=step;
+   }
    if(regular(i))subjectLoad(q)[d]+=step;
    if(shared){
     if(step>0)occupants[i].add(q);else occupants[i].delete(q);
@@ -133,6 +148,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
   const samePart=(i,k)=>slots[k]&&slots[i].d===slots[k].d&&slots[i].part===slots[k].part;
   const penalty=(q,i)=>{
    const d=slots[i].d;
+   if(slots[i].part==='晚上')return 30*repeat(q,d);
    const repeats=regular(i)?subjectLoad(q)[d]:0;
    return (repeats&&distribution.get(q)!==q?10000:0)+18*repeats+(q.t?2*load(q.t)[d]:0)-(original.get(q).has(i)?2:0);
   };
@@ -148,8 +164,8 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
   function block(group,n){
    for(let z=0;z<n;z++){
     if(group.some(j=>j.left<2))return false;
-    const opts=group[0].ids.filter(i=>samePart(i,i+1)&&(slots[i].part!=='晚上'||starts.has(i)&&group.every(j=>roomFor(j.q,slots[i].d,2)))&&group.every(j=>free(j,i)&&free(j,i+1)));
-    const i=best(opts,x=>group.reduce((v,j)=>v+penalty(j.q,x),0));
+    const opts=group[0].ids.filter(i=>samePart(i,i+1)&&(slots[i].part!=='晚上'||group.every(j=>roomFor(j.q,slots[i].d,2)))&&group.every(j=>free(j,i)&&free(j,i+1)));
+    const i=best(opts,x=>group.reduce((v,j)=>v+penalty(j.q,x),0)+(slots[x].part==='晚上'&&!starts.has(x)?8:0));
     if(i===undefined)return false;
     for(const j of group){reserve(j,i);reserve(j,i+1)}
    }
@@ -175,9 +191,10 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
    let n=Math.max(doubles.get(small)||0,doubles.get(large)||0);
    if(nightOnly&&attempt<=32){
     for(const i of [...new Set([...left,...right])]){
-     const pos=buddy[i];
-     const a=all.find(j=>j.q===small&&free(j,pos)),b=all.find(j=>j.q===large&&free(j,pos));
-     if(a&&b){reserve(a,pos);reserve(b,pos)}
+     for(const pos of adjacent(i)){
+      const a=all.find(j=>j.q===small&&free(j,pos)),b=all.find(j=>j.q===large&&free(j,pos));
+      if(a&&b){reserve(a,pos);reserve(b,pos);break}
+     }
     }
    }
    for(const j of all.filter(j=>j.q===small&&j.left).sort((a,b)=>b.left-a.left)){
@@ -227,7 +244,8 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
      const prev=loads.find(x=>x[0]===v);
      if(prev)prev[1]++;else loads.push([v,1]);
     }
-    units.push({a,b,left:count,choices,loads});
+    const subjects=[...new Set([calendar.get(a.q),b&&calendar.get(b.q)].filter(Boolean))];
+    units.push({a,b,left:count,choices,loads,subjects});
    }
    for(const j of group){
     if(j.left>=2)unit(j,j,Math.floor(j.left/2));
@@ -252,16 +270,30 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
      if(delta<slack||delta===slack&&free.length<options.length){selected=u;options=free;slack=delta}
     }
     if(!selected)return true;
-    const {a,b,loads}=selected;
-    if(!b)options.sort((x,y)=>Number(buddy[y.i]===undefined||taken.has(buddy[y.i]))-Number(buddy[x.i]===undefined||taken.has(buddy[x.i])));
+    const {a,b,loads,subjects}=selected;
+    // Prefer a gap only among placements of the same unit. A consecutive
+    // night is always preferable to splitting a feasible double period.
+    for(const opt of options){
+     opt.cost=repeat(a.q,opt.d)+(b&&a.q.nightSubject!==b.q.nightSubject?repeat(b.q,opt.d):0);
+     if(!b&&buddy[opt.i]!==undefined&&!taken.has(buddy[opt.i]))opt.cost+=0.5;
+    }
+    if(b&&subjects.length&&selected.left>1){
+     // Preserve as many separated dates as possible for the remaining pairs.
+     const freeDays=new Set(options.filter(x=>!x.cost).map(x=>x.d));
+     for(const opt of options)opt.cost+=neighbors[opt.d].filter(d=>freeDays.has(d)).length*0.1;
+    }
+    options.sort((x,y)=>x.cost-y.cost);
     for(const {i,k,d} of options){
      selected.left--;taken.add(i);if(b)taken.add(k);
      for(const [v,n] of loads)v[d]+=n;
+     for(const v of subjects)v[d]++;
      chosen.push([a,i]);if(b)chosen.push([b,k]);
-     if(search())return true;
-     chosen.pop();if(b)chosen.pop();
+     const found=search();
+     for(const v of subjects)v[d]--;
      for(const [v,n] of loads)v[d]-=n;
      taken.delete(i);if(b)taken.delete(k);selected.left++;
+     if(found)return true;
+     chosen.pop();if(b)chosen.pop();
      if(budget<0||Date.now()>=deadline)return false;
     }
     return false;
@@ -270,17 +302,14 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
     budget=120+2*group.reduce((n,j)=>n+j.left,0);
     blocked=null;
     if(search()){
-     // Commit the selected assignments through the shared resource index.
-     for(const [j,i] of chosen){
-      for(const v of limits.get(j.q))v[slots[i].d]--;
-      reserve(j,i);
-     }
+     for(const [j,i] of chosen)reserve(j,i);
      return true;
     }
     if(Date.now()>=deadline)return false;
     const candidates=units.filter(u=>u.b&&u.left);
     if(!candidates.length)return false;
-    const split=candidates.sort((a,b)=>Number(!!priority(a.a.q))-Number(!!priority(b.a.q))||
+    const split=candidates.find(u=>new Set(u.choices.map(x=>x.d)).size<u.left)||
+     candidates.sort((a,b)=>Number(!!priority(a.a.q))-Number(!!priority(b.a.q))||
      Number(b===blocked)-Number(a===blocked)||a.choices.length-b.choices.length)[0];
     split.left--;
     unit(split.a,null,1);unit(split.b,null,1);
@@ -296,12 +325,13 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
    if(nightOnly||attempt<=36){
     const evening=rows.get(c).filter(j=>night(j)&&j.left);
     if(nightOnly&&attempt<=32){
-     const occupied=entries.filter(x=>x.q.c===c&&buddy[x.i]!==undefined);
+     const occupied=entries.filter(x=>x.q.c===c&&slots[x.i].part==='晚上');
      for(const x of occupied){
-      const pos=buddy[x.i];
-      const candidates=evening.filter(j=>nightOwner(j.q)===nightOwner(x.q)&&free(j,pos));
-      const j=candidates.find(j=>j.q.s===x.q.s)||candidates[0];
-      if(j)reserve(j,pos);
+      for(const pos of adjacent(x.i)){
+       const candidates=evening.filter(j=>nightOwner(j.q)===nightOwner(x.q)&&free(j,pos));
+       const j=candidates.find(j=>j.q.s===x.q.s)||candidates[0];
+       if(j){reserve(j,pos);break}
+      }
      }
     }
     if(nightOnly){

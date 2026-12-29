@@ -331,6 +331,11 @@ const nightReview=run(`arrangementSummary({days:[['19:00-19:45'],['19:00-19:45']
 assert.match(nightReview,/偶数节晚自习计划 · 已连排 0 \/ 1 对/);
 assert.match(nightReview,/01班 · &lt;甲&gt; · 语文.*第 1 天 晚一（锁定）.*第 2 天 晚一/);
 assert.match(nightReview,/至少有 0 节单节。另有 2 节未配对/);
+assert.match(nightReview,/同班同科连续两晚 · 1 处.*01班 · 语文.*第 1 天和第 2 天/);
+assert.match(pairReview,/没有同班同科连续两晚/);
+const wrapped=run(`arrangementSummary({days:[['19:00-19:45'],['19:00-19:45'],['19:00-19:45']],
+ tasks:[{id:'a',s:'<数学>',c:'09',b:1,t:'甲',n:2}],plan:[{id:'a',d:2,k:0},{id:'a',d:0,k:0}]},'晚自习')`);
+assert.match(wrapped,/09班 · &lt;数学&gt;.*第 3 天和第 1 天（跨循环）/);
 const tooMany=run(`arrangementSummary({days:[['18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']],
  tasks:[{id:'a',s:'数学',c:'06',b:1,t:'<甲>',n:4}],plan:[0,1,2,3].map(k=>({id:'a',d:0,k}))},'晚自习')`);
 assert.match(tooMany,/晚自习超限.*06班 · 第 1 天 · 教师 &lt;甲&gt; 共 4 节/);

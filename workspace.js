@@ -272,6 +272,13 @@ function arrangementSummary(t,scope=''){
    details+='<details open class="warning"><summary>晚自习超限 · 同班同师或同科每晚最多 2 节</summary><p>可单排晚自习重新调整。若超限课程已锁定，请先核对锁定位置。</p><pre>'+esc(problems.join('\n'))+'</pre></details>';
   }
   lines.push('晚自习同班同师连排 '+pairs+' 对，另有 '+singles+' 节未配对。无教师活动按同名配对，合班分班计。');
+  const repeats=E.eveningRepeats(t);
+  if(!repeats.length)lines.push('已排晚自习中，没有同班同科连续两晚的安排。');
+  else{
+   const dates=repeats.sort((a,b)=>a.c.localeCompare(b.c,'zh',{numeric:true})||a.d-b.d)
+    .map(x=>classLabel(x.c)+' · '+x.s+'　第 '+(x.d+1)+' 天和第 '+(x.next+1)+' 天'+(x.next<x.d?'（跨循环）':''));
+   details+='<details><summary>同班同科连续两晚 · '+repeats.length+' 处</summary><p>优先两节连排，再尽量隔天。每班每科每两晚计一次，含循环首尾，不计作硬性冲突。</p><pre>'+esc(dates.join('\n'))+'</pre></details>';
+  }
   if(even.length)lines.push('偶数节晚自习计划 · 已连排 '+sum(even,'pairs')+' / '+sum(even,'n')/2+' 对（按班级和教师统计）。');
   if(singles&&evening.every(g=>g.placed===g.n)){
    const odd=evening.filter(g=>g.n%2).length;

@@ -222,6 +222,13 @@ function accept(plan){
    if(i<0)throw Error(msg);
    old.splice(i,1);
   }
+  // A single teacher-level warning can remain while an old excess improves.
+  if(p.days.length===12){
+   const before=new Map(E.teacherMidday([p]).map(r=>[r.teacher,r.afternoon]));
+   for(const {teacher,afternoon} of E.teacherMidday([next])){
+    if(afternoon>Math.max(E.middayLimits.afternoon,before.get(teacher)||0))throw Error('教师 '+teacher+' 的下午第一节已超过 '+E.middayLimits.afternoon+' 天，不能再增加。');
+   }
+  }
  }
  change(next);
 }
@@ -257,8 +264,10 @@ function run(mode){
  const ps=mode==='solo'?[p]:db.tables.filter(a=>selected.has(a.id));
  if(mode!=='solo'&&ps.length<2)return toast('请先勾选至少两张课表');
  const merge=mode==='merge';
- const restRule=ps.every(t=>t.days.length===12)?'<p><b>正课调休</b>　每位教师每 12 天至少留出一个教学日上午或下午，早读、晚自习不计。'+
-  (ps.length>1?'同一教师跨表合计。':'只排早读或晚自习时保留正课原安排。')+'</p>':'';
+ const limit=E.middayLimits;
+ const restRule=ps.every(t=>t.days.length===12)?'<p><b>正课硬性要求</b>　每位教师每 12 天至少留出一个教学日上午或下午，下午第一节最多排 '+limit.afternoon+' 天。早读、晚自习不计。'+
+  (ps.length>1?'同一教师跨表合计。':'只排早读或晚自习时保留正课原安排。')+'</p>'+
+  '<p><b>排课偏好</b>　上午第四节与下午第一节同日都有课的天数尽量不超过 '+limit.both+' 天，两节合计尽量不超过 '+limit.total+' 节。</p>':'';
  const chooseScope=mode==='solo'?`<p>全部时段按早读 → 正课 → 晚自习依次排完，最后统一复核。正课优先让每班的语数外、物化生、政史地每天各上一节，重复课尽量连排。同班同一晚，每位老师、每门学科最多 2 节。晚自习优先两节连排，奇数余课或确实排不开时允许单节。同班同科尽量不连续两晚，含循环首尾。跨班任教的老师尽量同晚带两个班，前后各两节，排不开可分晚。${esc(readingSummary(p))}</p><label>排课范围<select id="scope"><option value="">全部时段</option><option value="早自习">只排早读（早自习）</option><option value="正课">只排正课</option><option value="晚自习">只排晚自习</option></select></label><p>保留锁定课和跨时段连排。只排一段时，其他时段保持不变。未分类任务沿用实排分布，未排部分默认计入正课。只有一种时段时计入该时段。</p>`:'';
  show(merge?'合并课表':mode==='joint'?'联合排课':'独立排课',`<p>${esc(ps.map(a=>a.name).join('、'))}</p>${restRule}${chooseScope}${merge?field('总表名称','merged','合并总课表'):field('计算时间上限（秒）','secs',20,'number')}${mode==='solo'?check('unlimited','无限制',false)+'<small>不设计算截止时间，搜索完成后自动停止，可随时取消。</small>'+btn('排课前设置固定课','fixedPanel()','link'):''}${check('consider','考虑指定场地及容量',ps.some(a=>a.use))}${merge?'':'<small id="timeEstimate">'+solveEstimate(ps,ps.some(a=>a.use))+'</small>'}<p>${merge?'保留源表和已有时间，校验通过后生成新表。':'重排所选范围内未锁定的课程。复核通过后可选择采用，原表保留上一步备份。'}${ps.length>1?'各表须以相同日期为循环第 1 天。':'仅校验当前表。'}</p>${ps.length>1?check('aligned','已确认各表循环起点一致',false):''}`,()=>{
  if(ps.length>1&&!$('aligned').checked)throw Error('请核对循环起点');
@@ -347,7 +356,7 @@ function startSolve(ps,use,secs,scope,resume){
  }
  const history=trace.length?'<details class="solve-history"><summary>查看最近排课进度</summary>'+
   trace.map(v=>'<div><small>'+(v.elapsed/1000).toFixed(2)+' 秒 · '+v.placed+' / '+v.total+' 节</small>　'+esc(progressLabel(v))+'</div>').join('')+'</details>':'';
- show((scope||'全部时段')+'排课复核通过',`<p>${ps.length} 张课表 · ${use?'已考虑场地':'场地未校验'}${times} · 计算共 ${formatSolveTime(result.elapsed)}</p><div class="card">所选范围课时已排完，硬性冲突 0 项${result.changes?' · 完成 '+result.changes+' 次均衡调整':''}</div>${stages}${best.length===1?arrangementSummary(best[0],scope):teacherRestSummary(best)}${history}${full.ok?'':'<p class="warning">全表仍有 '+full.errors.length+' 项冲突、'+full.missing.length+' 项待排任务，请到统计与校验查看。</p>'}<p>只替换所选范围内未锁定的安排，需重新启用课表。</p>`,()=>{
+ show((scope||'全部时段')+'排课复核通过',`<p>${ps.length} 张课表 · ${use?'已考虑场地':'场地未校验'}${times} · 计算共 ${formatSolveTime(result.elapsed)}</p><div class="card">所选范围课时已排完，硬性冲突 0 项${result.changes?' · 完成 '+result.changes+' 次均衡调整':''}</div>${stages}${best.length===1?arrangementSummary(best[0],scope):teacherRegularSummary(best)}${history}${full.ok?'':'<p class="warning">全表仍有 '+full.errors.length+' 项冲突、'+full.missing.length+' 项待排任务，请到统计与校验查看。</p>'}<p>只替换所选范围内未锁定的安排，需重新启用课表。</p>`,()=>{
  best.forEach((t,i)=>{t.backup={...ps[i],backup:undefined};db.tables[db.tables.indexOf(ps[i])]=t});
  db.current=best[0].id;page=1;who='';save('合格方案已保存');
  },'采用方案');

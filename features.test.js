@@ -350,6 +350,20 @@ const coverage=run(`arrangementSummary({days:[['07:00-07:45','08:00-08:45'],['08
  tasks:[{id:'a',s:'英语',c:'01',b:1,t:'甲',n:2,hours:[1,1,0]}],plan:[{id:'a',d:0,k:0},{id:'a',d:1,k:0}]})`);
 assert.match(coverage,/正课每日覆盖 · 1 \/ 2/);
 assert.match(coverage,/01班 · 外语.*缺第 1 天.*计划仅 1 节/);
+run(`const noonTable={days:Array.from({length:12},()=>['07:00-07:40','08:00-08:45','09:00-09:45','10:00-10:45','11:00-11:45','14:00-14:45']),
+ tasks:[{id:'a',s:'数学',c:'01',b:1,t:'<甲>',n:17}],mutex:[],
+ plan:Array.from({length:17},(_,i)=>({id:'a',d:i%10,k:i<10?5:4}))}`);
+const noon=run("arrangementSummary(noonTable,'正课')");
+assert.match(noon,/下1超限 1 人　&lt;甲&gt;（10 天）/);
+assert.match(noon,/同日超过 4 天的教师有 1 人，合计超过 15 节的有 1 人/);
+assert.match(noon,/10 天（超 2 天）.*7 天（超 3 天）.*17 节（超 2 节）/);
+assert.match(noon,/下1 第 1、2、3、4、5、6、7、8、9、10 天　同日 第 1、2、3、4、5、6、7 天/);
+assert.doesNotMatch(run("arrangementSummary(noonTable,'晚自习')"),/教师上4与下1/);
+const jointNoon=run(`teacherRegularSummary([4,5].map(k=>({...noonTable,plan:noonTable.plan.filter(x=>x.k===k)})))`);
+assert.match(jointNoon,/联合校验 2 张课表.*同日超过 4 天的教师有 1 人/);
+run(`const beforeNoon=p,saveNoon=change;p=noonTable;change=()=>{}`);
+assert.throws(()=>run("accept([...p.plan.slice(0,-1),{id:'a',d:10,k:5}])"),/下午第一节/);
+run("accept([{id:'a',d:11,k:4},...p.plan.slice(1)]);p=beforeNoon;change=saveNoon");
 run('go(2)');assert.match(ui.main.innerHTML,/classplan/);
 assert.match(ui.main.innerHTML,/教师姓名<\/th><th>早自习<\/th><th>正课<\/th><th>晚自习/);
 assert.equal((ui.main.innerHTML.match(/data-action="chief\(/g)||[]).length,3);

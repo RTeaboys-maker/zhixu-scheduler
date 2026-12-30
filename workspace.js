@@ -258,6 +258,32 @@ function teacherRestSummary(tables){
   (missing.length?'<p class="warning">未达标 '+missing.length+' 人　'+esc(missing.join('、'))+'。请核对锁定课和禁排，调整正课后再启用。</p>':'')+
   '<details><summary>查看每位教师可调休的半天</summary><pre>'+esc(list.join('\n'))+'</pre></details></div>';
 }
+function teacherMiddaySummary(tables){
+ const staff=E.teacherMidday(tables);
+ if(!staff.length)return '';
+ const limit=E.middayLimits;
+ const hard=r=>r.afternoon>limit.afternoon,paired=r=>r.both>limit.both,combined=r=>r.total>limit.total;
+ const priority=r=>4*hard(r)+paired(r)+combined(r);
+ staff.sort((a,b)=>priority(b)-priority(a)||b.afternoon-a.afternoon||b.both-a.both||b.total-a.total||a.teacher.localeCompare(b.teacher,'zh'));
+ const excess=staff.filter(hard);
+ const range=tables.length===1?'本表':'联合校验 '+tables.length+' 张课表，同一教师跨表合计';
+ const amount=(n,limit,unit,color)=>n<=limit?n+' '+unit:
+  '<span class="pill '+color+'">'+n+' '+unit+'（超 '+(n-limit)+' '+unit+'）</span>';
+ const rows=staff.map(r=>row(esc(r.teacher),r.morning+' 节',amount(r.afternoon,limit.afternoon,'天','c4'),amount(r.both,limit.both,'天','c2'),amount(r.total,limit.total,'节','c2')));
+ const dates=days=>days.length?'第 '+days.join('、')+' 天':'无';
+ const list=staff.map(r=>r.teacher+'　上4 '+dates(r.morningDays)+'　下1 '+dates(r.afternoonDays)+'　同日 '+dates(r.bothDays));
+ return '<div class="card"><b>教师上4与下1 · '+range+'</b>'+
+  '<p>按 12 天大周统计。上4指上午第四节，下1指下午第一节。同日两节都有课时，计 1 天、合计 2 节。</p>'+
+  '<div>硬性上限　下1最多 '+limit.afternoon+' 天。'+(excess.length?'':'已排正课均符合上限。')+'</div>'+
+  (excess.length?'<p class="warning">下1超限 '+excess.length+' 人　'+esc(excess.map(r=>r.teacher+'（'+r.afternoon+' 天）').join('、'))+'。请调整后再启用。</p>':'')+
+  '<div>排课偏好　上4与下1同日尽量不超过 '+limit.both+' 天，两节合计尽量不超过 '+limit.total+' 节。</div>'+
+  '<p>同日超过 '+limit.both+' 天的教师有 '+staff.filter(paired).length+' 人，合计超过 '+limit.total+' 节的有 '+staff.filter(combined).length+' 人。超出偏好不计入硬性冲突。</p>'+
+  '<details><summary>查看每位教师的节数、天数与超出情况</summary>'+table('教师 上4 下1 同日 合计',rows)+'</details>'+
+  '<details><summary>核对上4、下1和同日的日期</summary><pre>'+esc(list.join('\n'))+'</pre></details></div>';
+}
+function teacherRegularSummary(tables){
+ return teacherRestSummary(tables)+teacherMiddaySummary(tables);
+}
 function arrangementSummary(t,scope=''){
  const {classes,cells}=Books.index(t);
  const readings=E.readingReport(t),lines=[];
@@ -332,8 +358,8 @@ function arrangementSummary(t,scope=''){
    details+='<details><summary>查看晚自习未配对明细（偶数节计划优先）</summary><p>单节可能受奇数课时、锁定或禁排等限制，不计作硬性冲突。</p><pre>'+esc(list.join('\n'))+'</pre></details>';
   }
  }
- const rest=!scope||scope==='正课'?teacherRestSummary([t]):'';
- return rest+(lines.length?'<div class="card"><b>早读、正课与连排核对</b>'+lines.map(s=>'<div>'+esc(s)+'</div>').join('')+details+'</div>':'');
+ const regular=!scope||scope==='正课'?teacherRegularSummary([t]):'';
+ return regular+(lines.length?'<div class="card"><b>早读、正课与连排核对</b>'+lines.map(s=>'<div>'+esc(s)+'</div>').join('')+details+'</div>':'');
 }
 function statsView(){
  const {stats,axis}=Books.index(p);
@@ -392,7 +418,12 @@ function rulesView(){
   return `<td><button class="mark ${why?'gray':set?'marked':''}" title="${esc(why||x.time)}" data-slot="${d},${x.k}">${set?fixed?'固定':'禁排':hit?'已排':why?'不可排':'＋'}</button></td>`;
  }).join('')+'</tr>').join('');
  const summary=(p.rules||[]).map((r,i)=>row(titles[r.by],esc(r.by==='id'?labelFor(r.target):r.by==='c'?classLabel(r.target):r.target),r.slots.length+' 个时段',btn('查看',`inspectRule(${i})`,'link')));
- if(p.days.length===12)summary.push(row('正课调休','全体正课教师','每 12 天至少空出一个教学日上午或下午',btn('查看统计','go(5)','link')));
+ if(p.days.length===12){
+  const stats=btn('查看统计','go(5)','link'),limit=E.middayLimits;
+  summary.push(row('正课调休','全体正课教师','每 12 天至少空出一个教学日上午或下午',stats),
+   row('下午第一节','全体正课教师','硬性上限 · 每 12 天最多排 '+limit.afternoon+' 天',stats),
+   row('上午第四节与下午第一节','全体正课教师','排课偏好 · 每 12 天同日尽量不超过 '+limit.both+' 天，合计尽量不超过 '+limit.total+' 节',stats));
+ }
  if(p.readingDays?.length)summary.push(row('早读日期','全部班级','第 '+p.readingDays.map(d=>d+1).join('、')+' 天',btn('查看','readingPanel()','link')));
  for(const pair of p.mutex)summary.push(row('教师互斥',esc(pair.join(' / ')),'整个循环',btn('查看','mutex()','link')));
  for(const [i,v] of (p.autoRules?.doubles||[]).entries())summary.push(row('双连排',esc(v.s),'自动排课 · 每班至少 '+v.n+' 次',btn('移除',`removeAutoRule("doubles",${i})`,'link')));

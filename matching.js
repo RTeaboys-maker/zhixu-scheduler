@@ -2,7 +2,7 @@
 // Single timetable with one class per single-period lesson. Match a class's
 // occurrences to slots via augmenting paths, reserving cross-class constraints
 // first. More general resources are handled by the main solver.
-function matchClasses({table,use,tasks,jobs,constraints,restChoices,period,coreSubject,nightOwner,nightNeighbors,nightOnly,nightRank,betterNight,deadline,optEnd,report,validate}){
+function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,period,coreSubject,nightOwner,nightNeighbors,nightOnly,nightRank,betterNight,deadline,optEnd,report,validate}){
  if(tasks.some(q=>q.b!==1||q.groups.length!==1))return;
  const shared=table.mutex.length||tasks.some(q=>q.kids.length||use&&q.r);
  const mutex=new Map(tasks.map(q=>[q.t,table.mutex.filter(pair=>pair.includes(q.t)).flat().filter(t=>t!==q.t)]));
@@ -82,6 +82,7 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,period,coreS
  if(winner)return {...winner,alternatives:finalists.slice(1).map(x=>x.plan)};
  function build(attempt){
   const occupied=new Map(),daily=new Map(),entries=[],movable=new Map();
+  const midday=makeMidday?.();
   // Reserve before matching so that augmenting paths, synchronized blocks
   // and later swaps all respect the same day off. Vary it across retries.
   const reserved=new Map();
@@ -100,6 +101,13 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,period,coreS
   const subjectLoad=q=>load(distribution.get(q));
   for(const job of all)job.left=job.n;
   const regular=i=>slots[i].part==='上午'||slots[i].part==='下午';
+  const canAdd=(q,i)=>!midday||!q.t||!regular(i)||midday.can(q,slots[i].d,slots[i].k);
+  function countRegular(q,i,step){
+   if(!regular(i))return;
+   const {d,k}=slots[i];
+   subjectLoad(q)[d]+=step;
+   if(q.t)midday?.add(q,d,k,step);
+  }
   const classSet=q=>resource('c'+q.c);
   const staffSet=q=>q.t&&resource('t'+q.t);
   const occupants=shared?slots.map(()=>new Set()):null;
@@ -135,6 +143,7 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,period,coreS
   const roomFor=(q,d,n)=>limits.get(q).every(v=>v[d]+n<=2);
   function available(q,i){
    if(slots[i].half&&reserved.get(q.t)===slots[i].half)return false;
+   if(!canAdd(q,i))return false;
    if(slots[i].part==='晚上'&&!roomFor(q,slots[i].d,1))return false;
    if(q.t&&staffSet(q).has(i))return false;
    if(!shared)return true;
@@ -157,7 +166,7 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,period,coreS
     for(const counts of limits.get(q))counts[d]+=step;
     if(calendar.has(q))calendar.get(q)[d]+=step;
    }
-   if(regular(i))subjectLoad(q)[d]+=step;
+   countRegular(q,i,step);
    if(shared){
     if(step>0)occupants[i].add(q);else occupants[i].delete(q);
    }
@@ -173,13 +182,21 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,period,coreS
   function reserve(j,i){
    place(j.q,i);j.left--;
   }
-  for(const x of table.plan)if(x.lock)place(dict.get(x.id),index[x.d][x.k],null,true);
+  for(const x of table.plan)if(x.lock){
+   const q=dict.get(x.id),i=index[x.d][x.k];
+   if(!canAdd(q,i))return;
+   place(q,i,null,true);
+  }
   const samePart=(i,k)=>slots[k]&&slots[i].d===slots[k].d&&slots[i].part===slots[k].part;
   const penalty=(q,i,n=1)=>{
    const d=slots[i].d;
    if(slots[i].part==='晚上')return 40*(repeat(q,d)-attendanceBonus(q,i,n));
    const repeats=regular(i)?subjectLoad(q)[d]:0;
-   return (repeats&&distribution.get(q)!==q?10000:0)+18*repeats+(q.t?2*load(q.t)[d]:0)-(original.get(q).has(i)?2:0);
+   let extra=0;
+   // Double blocks stay in one part of the day, but their second slot
+   // can be the fourth morning period.
+   if(midday&&q.t&&regular(i))for(let h=0;h<n;h++)extra+=midday.penalty(q,d,slots[i+h].k);
+   return extra+(repeats&&distribution.get(q)!==q?10000:0)+18*repeats+(q.t?2*load(q.t)[d]:0)-(original.get(q).has(i)?2:0);
   };
   function best(xs,cost){
    let score=Infinity,answer;
@@ -419,17 +436,23 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,period,coreS
    function assign(j){
     // Prefer a free period. When all are taken, relocate an earlier
     // assignment along an alternating path within this class.
-    const i=best(j.open.filter(x=>!owner.has(x)),x=>penalty(j.q,x));
+    const i=best(j.open.filter(x=>!owner.has(x)&&canAdd(j.q,x)),x=>penalty(j.q,x));
     if(i!==undefined){
-     owner.set(i,j);if(regular(i))subjectLoad(j.q)[slots[i].d]++;return true;
+     owner.set(i,j);countRegular(j.q,i,1);return true;
     }
     for(const x of j.open){
      if(seen.has(x))continue;
-     seen.add(x);
      const prev=owner.get(x);
-     if(prev===j||!assign(prev))continue;
-     if(regular(x)){subjectLoad(prev.q)[slots[x].d]--;subjectLoad(j.q)[slots[x].d]++;}
-     owner.set(x,j);return true;
+     if(!prev||prev===j)continue;
+     // The provisional owner map can span many lessons for one teacher.
+     // Reserve the replacement before recursing, and undo a failed path.
+     countRegular(prev.q,x,-1);
+     if(canAdd(j.q,x)){
+      seen.add(x);countRegular(j.q,x,1);
+      if(assign(prev)){owner.set(x,j);return true}
+      countRegular(j.q,x,-1);
+     }
+     countRegular(prev.q,x,1);
     }
     return false;
    }
@@ -443,7 +466,7 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,period,coreS
    }
    const list=[];
    for(const [i,j] of owner){
-    if(regular(i))subjectLoad(j.q)[slots[i].d]--;
+    countRegular(j.q,i,-1);
     place(j.q,i,j);
     if(!paired.has(j.q))list.push(entries.at(-1));
    }
@@ -468,7 +491,8 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,period,coreS
    if(z%128===0&&Date.now()>=Math.min(deadline,optEnd))break;
    const pool=choose(pools),a=choose(pool),b=choose(pool);
    if(z%128===0)report('优化',entries.length,a.q,{attempt,changes,feasible:true},z===0);
-   if(a.q===b.q||slots[a.i].d===slots[b.i].d||!a.job.allowed.has(b.i)||!b.job.allowed.has(a.i))continue;
+   const sameDay=slots[a.i].d===slots[b.i].d;
+   if(a.q===b.q||sameDay&&!(midday&&regular(a.i)&&regular(b.i))||!a.job.allowed.has(b.i)||!b.job.allowed.has(a.i))continue;
    account(a.q,a.i,-1);account(b.q,b.i,-1);
    if(available(a.q,b.i)&&available(b.q,a.i)&&penalty(a.q,b.i)+penalty(b.q,a.i)<penalty(a.q,a.i)+penalty(b.q,b.i)){
     [a.i,b.i]=[b.i,a.i];changes++;

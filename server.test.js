@@ -27,9 +27,9 @@ test('服务端允许保存 12 天调休不足的草稿，启用时按教师跨�
  const auth=(await srv.api('/api/setup','POST',{...user,ticket:srv.ticket})).session;
  const tables=['a','b'].map((id,k)=>({
   id,name:id,grade:'高二',type:'行政班',use:false,enabled:false,mutex:[],
-  days:Array.from({length:12},()=>['08:00-08:45','09:00-09:45','14:00-14:45']),
+  days:Array.from({length:12},()=>['08:00-08:45','09:00-09:45','14:00-14:45','15:00-15:45']),
   tasks:[{id,c:id,s:'数学',t:'甲',b:1,n:12}],
-  plan:Array.from({length:12},(_,d)=>({id,d,k:k*2,lock:false}))
+  plan:Array.from({length:12},(_,d)=>({id,d,k:k*3,lock:false}))
  }));
  const state={current:'a',tables,rooms:[]};
  const save=version=>srv.api('/api/state','PUT',{version,state},auth);
@@ -41,6 +41,27 @@ test('服务端允许保存 12 天调休不足的草稿，启用时按教师跨�
  assert.equal(denied.status,422);assert.match(JSON.stringify(denied.value),/调休.*甲/);
  tables[1].plan[0].k=1;
  assert.equal((await save(3)).status,200);
+});
+test('服务端拒绝跨表启用下午第一节九天，八天时可启用并允许午间软目标超额',async t=>{
+ const srv=await launch(':memory:');t.after(srv.close);
+ const auth=(await srv.api('/api/setup','POST',{name:'test',password:secret(),ticket:srv.ticket})).session;
+ const tables=['a','b'].map((id,k)=>({
+  id,name:id,grade:'高二',type:'行政班',use:false,enabled:true,mutex:[],
+  days:Array.from({length:12},()=>['08:00-08:45','09:00-09:45','10:00-10:45','11:00-11:45','14:00-14:45','15:00-15:45']),
+  tasks:[{id,c:id,s:'数学',t:'甲',b:1,n:k?4:5}],
+  plan:Array.from({length:k?4:5},(_,d)=>({id,d:d+k*5,k:4,lock:true}))
+ }));
+ tables[0].tasks.push({id:'am',c:'a',s:'数学',t:'甲',b:1,n:12});
+ for(let d=0;d<12;d++)tables[0].plan.push({id:'am',d,k:3,lock:true});
+ const state={current:'a',tables,rooms:[]};
+ const save=version=>srv.api('/api/state','PUT',{version,state},auth);
+ tables[1].enabled=false;
+ assert.equal((await save(1)).status,200);
+ tables[1].enabled=true;
+ const denied=await save(2);
+ assert.equal(denied.status,422);assert.match(JSON.stringify(denied.value),/下午|下1/);
+ tables[1].plan[3].k=5;
+ assert.equal((await save(2)).status,200);
 });
 test('独立排课可不限时，重登后读取结果、取消且不改动原表',async t=>{
  const srv=await launch(':memory:');t.after(srv.close);

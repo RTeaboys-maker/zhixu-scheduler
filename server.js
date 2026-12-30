@@ -221,11 +221,14 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
       if(saving){
         const live=next.tables.filter(p=>p.enabled);
         const missing=E.teacherRest(live).filter(r=>!r.free.length);
-        if(missing.length){
+        const over=E.teacherMidday(live).filter(r=>r.afternoon>E.middayLimits.afternoon);
+        if(missing.length||over.length){
           // An unchanged legacy schedule must not prevent unrelated draft edits.
           const old=store.read(s.key,version).tables.filter(p=>p.enabled);
-          requireThat(live.every(p=>old.some(t=>p.id===t.id&&isDeepStrictEqual(p,t))),422,
-            '启用课表未留出半天正课调休，请先调整这些教师的课表：'+missing.map(r=>r.teacher).join('、'));
+          const issues=[];
+          if(missing.length)issues.push('未留出半天正课调休的教师有 '+missing.map(r=>r.teacher).join('、'));
+          if(over.length)issues.push('下午第一节超过 '+E.middayLimits.afternoon+' 天的教师有 '+over.map(r=>r.teacher).join('、'));
+          requireThat(live.every(p=>old.some(t=>p.id===t.id&&isDeepStrictEqual(p,t))),422,issues.join('。'));
         }
       }
       requireThat(store.save(s.name,s.key,version,next,restoring?'恢复版本 '+target:'保存课表'),409,'数据已更新，请刷新');

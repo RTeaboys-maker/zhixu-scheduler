@@ -15,7 +15,8 @@
 - 教师、班主任组、班级、学科、课程、全校和年级禁排，支持单格、整行和整列选择
 - 在「作息与规则」中按类型导入其他课表的规则，预览冲突并合并重复项
 - 手工预排和锁定，场地及容量校验
-- 总表调课、教师课表浮窗、冲突提示和分节次课时统计
+- 总表调课、按班级配色的教师课表浮窗、冲突提示和分节次课时统计
+- 按节次设置每位教师在一个循环内上课天数的硬性上限或下限，支持同时设置多条规则
 - 读取 Excel 教学计划和总表，导出总表、一班一表、一师一表及课时统计
 
 ## 安全和备份
@@ -36,9 +37,19 @@ npm test
 npm start
 ```
 
-- `server.js` 处理本机 HTTP、身份认证和权限，`storage.js` 处理 SQLite 与加密，`validation.js` 校验课表结构。
-- `engine.js` 负责约束校验和合并，`rule-import.js` 负责跨课表匹配和预览，`solver.js` 负责排课搜索。服务版用 `solve-worker.js` 在独立线程计算。
-- `login.js` 和 `client.js` 处理服务版登录、保存及账户管理。`app.js`、`workspace.js` 和 `actions.js` 负责界面交互。`books.js`、`xlsx-output.js` 负责 Excel 读写。
-- `npm run build` 重新计算演示数据并生成离线版 HTML，不会迁移或清理现有数据。Windows 可用 `启动排课服务.cmd --check` 仅检查内存数据库和本机 HTTP 服务。
+`npm run build` 重新计算演示数据并生成离线版 HTML，不会迁移或清理现有数据。Windows 可用 `启动排课服务.cmd --check` 仅检查内存数据库和本机 HTTP 服务。
 
-具体操作见 [使用说明](./使用说明.md)。[需求清单](./排课软件需求清单.md) 包含后续规划。
+## 项目目录
+
+项目根目录保留启动脚本 `启动排课服务.cmd` 和离线工作台 `排课工作台.html`，便于直接打开。
+
+| 位置 | 用途 |
+| --- | --- |
+| [src/web/](./src/web/) | 浏览器界面、登录、教师浮窗和样式 |
+| [src/server/](./src/server/) | 本机 HTTP 服务、账号权限、SQLite 存储和排课工作线程 |
+| [src/scheduler/](./src/scheduler/) | 排课搜索、课表校验、节次上下限和规则导入 |
+| [src/io/](./src/io/) | Excel 读写、教务平台导入、教学计划和草稿处理 |
+| [src/assets.js](./src/assets.js) | 浏览器脚本清单 |
+| [scripts/build.js](./scripts/build.js) | 离线工作台打包脚本 |
+| [tests/](./tests/) | 自动化测试 |
+| [docs/](./docs/) | [使用说明](./docs/使用说明.md) 和 [需求清单](./docs/排课软件需求清单.md) |

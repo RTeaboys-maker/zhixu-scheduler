@@ -21,12 +21,12 @@ if errorlevel 1 goto failed
 :start
 if /i "%~1"=="--check" goto check
 echo Keep this window open while scheduling. Press Ctrl+C to stop.
-"%NODE_EXE%" server.js --open
+"%NODE_EXE%" src/server/server.js --open
 if errorlevel 1 goto failed
 exit /b 0
 
 :check
-"%NODE_EXE%" -e "const app=require('./server').createService({file:':memory:'});app.server.listen(0,'127.0.0.1',async()=>{try{const r=await fetch('http://127.0.0.1:'+app.server.address().port+'/api/status');if(!(await r.json()).setup)throw Error('Setup check failed');console.log('Local service and SQLite OK')}finally{app.server.close()}})"
+"%NODE_EXE%" -e "const app=require('./src/server/server').createService({file:':memory:'});app.server.listen(0,'127.0.0.1',async()=>{try{const r=await fetch('http://127.0.0.1:'+app.server.address().port+'/api/status');if(!(await r.json()).setup)throw Error('Setup check failed');console.log('Local service and SQLite OK')}finally{app.server.close()}})"
 exit /b %errorlevel%
 
 :neednode

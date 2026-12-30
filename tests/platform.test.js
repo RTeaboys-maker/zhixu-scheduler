@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
-const {storage,wrap,viewerKey}=require('./storage'),{randomBytes}=require('node:crypto');
-const {append,convert}=require('./platform-import'),E=require('./engine');
+const {storage,wrap,viewerKey}=require('../src/server/storage'),{randomBytes}=require('node:crypto');
+const {append,convert}=require('../src/io/platform-import'),E=require('../src/scheduler/engine');
 function fixture(){
  const actual=Array.from({length:13},()=>[['',false,false],['',false,false]]);
  actual[0][0]=['甲科1\n甲师',true,true];actual[0][1]=['乙科2\n乙师',false,true];
@@ -37,8 +37,8 @@ test('旧平台按来源恢复共同禁排，保留个人补充，清空后不�
  assert.equal(E.restricted(p,p.tasks[0],0,5),'');
  assert.equal(E.restricted(p,p.tasks[0],0,6),'教师禁排');
  assert.equal(E.restricted(p,{t:'丙师'},0,5),'班主任组禁排');
- require('./validation')(db,E);
- p.rules.push(p.rules[1]);assert.throws(()=>require('./validation')(db,E),/禁排重复/);
+ require('../src/scheduler/validation')(db,E);
+ p.rules.push(p.rules[1]);assert.throws(()=>require('../src/scheduler/validation')(db,E),/禁排重复/);
  p.rules=p.rules.slice(0,1);
  E.upgradeChiefs(db);assert.equal(p.rules.length,1);
 });
@@ -69,12 +69,12 @@ test('仅修复指定预排草稿，保留课时和新锁定，原稿可恢复',
  assert.deepEqual(after.tables[0],tables[0]);assert.deepEqual(after.tables[1].backup,p);
  assert.ok(E.audit([after.tables[1]],[],false).ok);assert.equal(db.pending(),undefined);
  const changed=structuredClone(p);changed.plan[0].k=5;
- assert.throws(()=>require('./draft-repair')(changed,p),/手动固定/);
+ assert.throws(()=>require('../src/io/draft-repair')(changed,p),/手动固定/);
 });
 test('导入只处理管理员，失败可重试，成功一次性追加并从只读副本移除源数据',async t=>{
  const db=storage(':memory:');t.after(()=>db.close());
  const key=randomBytes(32),admin={role:'admin',name:'admin',key};
- db.setup(await wrap('admin','admin',randomBytes(32).toString('hex'),key),key,require('./demo')());
+ db.setup(await wrap('admin','admin',randomBytes(32).toString('hex'),key),key,require('../src/scheduler/demo')());
  const original=db.read(key),bytes=Buffer.from('sample');
  db.enqueue('sample',bytes);
  assert.equal(append(db,{role:'viewer'}),undefined);
@@ -92,7 +92,7 @@ test('导入只处理管理员，失败可重试，成功一次性追加并从�
  assert.equal(E.restricted(view,view.tasks[0],0,5),'课程禁排');
 });
 test('按正式总表补全草稿，不改排课和锁定，不挪用来源表任务编号，重复操作不增加课时',async t=>{
- const {request,complete}=require('./draft-plan');
+ const {request,complete}=require('../src/io/draft-plan');
  const tables=convert(fixture()),[source,draft]=tables;
  source.name='正式总表';
  source.tasks[0].n=3;

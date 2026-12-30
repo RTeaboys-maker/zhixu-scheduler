@@ -26,6 +26,7 @@ Thumbs.db
 *.pfx
 backups/
 exports/
+outputs/
 data/
 *.sqlite*
 *.db

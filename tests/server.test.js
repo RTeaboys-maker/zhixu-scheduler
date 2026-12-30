@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const {once}=require('node:events');
 const {randomBytes}=require('node:crypto');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
-const {createService}=require('./server');
+const {createService}=require('../src/server/server');
 const {DatabaseSync}=require('node:sqlite');
 const secret=()=>randomBytes(24).toString('hex');
 async function launch(file,now=Date.now){
@@ -63,6 +63,34 @@ test('服务端拒绝跨表启用下午第一节九天，八天时可启用并�
  tables[1].plan[3].k=5;
  assert.equal((await save(2)).status,200);
 });
+test('服务端保存节次限额，拒绝非法配置和不符合上下限的启用课表',async t=>{
+ const srv=await launch(':memory:');t.after(srv.close);
+ const auth=(await srv.api('/api/setup','POST',{name:'test',password:secret(),ticket:srv.ticket})).session;
+ const p={id:'a',name:'示例',grade:'高二',type:'行政班',use:false,enabled:false,mutex:[],
+  days:Array.from({length:3},()=>['08:00-08:45','09:00-09:45']),
+  tasks:[{id:'m',c:'1',s:'数学',t:'甲',b:1,n:2,period:'正课'}],
+  plan:[0,1].map(d=>({id:'m',d,k:0,lock:false}))};
+ const save=version=>srv.api('/api/state','PUT',{version,state:{current:p.id,tables:[p],rooms:[]}},auth);
+ const min={key:'上午2',type:'min',days:1},max={...min,type:'max'};
+ for(const limits of [[{...min,key:'上课'}],[{...min,type:'other'}],[{...min,days:-1}],[{...min,days:1.5}],
+  [{...min,days:4}],[min,min],[{...min,days:2},max]]){
+  p.periodLimits=limits;
+  assert.equal((await save(1)).status,422,JSON.stringify(limits));
+ }
+ p.days[2].pop();
+ p.periodLimits=[{...min,days:3}];
+ assert.equal((await save(1)).status,422);
+ p.periodLimits=[min,max];
+ assert.equal((await save(1)).status,200);
+ const saved=(await srv.api('/api/state','GET',null,auth)).value;
+ assert.deepEqual(saved.state.tables[0].periodLimits,p.periodLimits);
+ p.enabled=true;
+ assert.equal((await save(2)).status,422);
+ p.plan.forEach(x=>x.k=1);
+ assert.equal((await save(2)).status,422);
+ p.plan[0].k=0;
+ assert.equal((await save(2)).status,200);
+});
 test('独立排课可不限时，重登后读取结果、取消且不改动原表',async t=>{
  const srv=await launch(':memory:');t.after(srv.close);
  const user={name:'test',password:secret()};
@@ -113,6 +141,8 @@ test('服务端会话、数据边界和 SQLite 持久化',async t=>{
    fs.rmdirSync(dir);
  });
  const ticket=srv.ticket;
+ const privatePaths=['server.js','solver.js','src/server/server.js','src/server/storage.js','src/server/solve-worker.js',
+   'src/scheduler/solver.js','src/scheduler/matching.js','src/assets.js','scripts/build.js','data/zhixu.sqlite','.git/config','package.json'];
  await t.test('未登录不能读取课表和服务端源码，拒绝跨站写入与无效初始化链接',async()=>{
    const index=await api('/');
    assert.match(index.headers.get('content-security-policy'),/script-src 'self'/);
@@ -124,7 +154,7 @@ test('服务端会话、数据边界和 SQLite 持久化',async t=>{
    assert.equal(index.value.includes(ticket),false);
    assert.equal((await api('/api/state')).status,401);
    assert.equal((await api('/app.bundle.js')).status,401);
-   for(const name of ['server.js','solver.js','data/zhixu.sqlite','.git/config','package.json'])assert.equal((await api('/'+name)).status,404);
+   for(const name of privatePaths)assert.equal((await api('/'+name)).status,404,name);
    assert.equal((await api('/api/setup','POST',account)).status,403);
    assert.equal((await api('/api/setup','POST',{...account,ticket},nullSession(),{Origin:'https://example.invalid'})).status,403);
    assert.equal((await api('/api/setup','POST',{...account,ticket,password:'test'})).status,400);
@@ -138,7 +168,8 @@ test('服务端会话、数据边界和 SQLite 持久化',async t=>{
    assert.equal((await api('/api/setup','POST',{...account,ticket})).status,403);
    assert.equal((await api('/api/state','GET',null,{cookie:admin.cookie})).status,401);
    const bundle=await api('/app.bundle.js','GET',null,admin);
-   assert.equal(bundle.status,200);assert.doesNotMatch(bundle.value,/function dfs\(|function makeSolver\(/);
+   assert.equal(bundle.status,200);assert.doesNotMatch(bundle.value,/function dfs\(|function makeSolver\(|function matchClasses\(/);
+   for(const name of privatePaths)assert.equal((await api('/'+name,'GET',null,admin)).status,404,name);
    assert.equal((await asAdmin('status')).value.authenticated,true);
    assert.equal((await api('/api/status','GET',null,{cookie:admin.cookie})).value.authenticated,false);
    assert.equal((await api('/api/state','GET',null,admin,{Origin:'https://example.invalid'})).status,403);
@@ -171,7 +202,7 @@ test('服务端会话、数据边界和 SQLite 持久化',async t=>{
    const read=await api('/api/state','GET',null,viewer);
    assert.equal(read.value.role,'viewer');
    for(const marker of ['EXAMPLE-STUDENT-01','TEST-CHIEF','TEST-BACKUP'])assert.ok(!JSON.stringify(read.value).includes(marker));
-   const store=require('./storage').storage(file);
+   const store=require('../src/server/storage').storage(file);
    try{
      const {key}=await store.verify(v.name,v.password);
      assert.throws(()=>store.read(key));

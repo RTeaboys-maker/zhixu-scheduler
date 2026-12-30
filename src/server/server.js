@@ -6,14 +6,14 @@ const {randomBytes,createHash}=require('node:crypto');
 const {Worker}=require('node:worker_threads');
 const {isDeepStrictEqual}=require('node:util');
 const {storage,wrap,viewerKey}=require('./storage');
-const validate=require('./validation');
-const E=require('./engine');
-const demo=require('./demo');
-const platform=require('./platform-import');
+const validate=require('../scheduler/validation');
+const E=require('../scheduler/engine');
+const demo=require('../scheduler/demo');
+const platform=require('../io/platform-import');
 
 const token=()=>randomBytes(32).toString('base64url');
 const digest=s=>createHash('sha256').update(s).digest('hex');
-const read=file=>fs.readFileSync(path.join(__dirname,file),'utf8');
+const {root,read,core,shared,ui,libraries,bundle}=require('../assets');
 const maxBody=12*1024*1024;
 function requireThat(ok,status=400,message='请求格式有误'){
   if(!ok)throw Object.assign(new Error(message),{status});
@@ -61,13 +61,13 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
     return {id,table,ids,seconds,scope,use,start,progress,trace};
   }
   const assets=new Map([
-    ['/', ['text/html',read('index.html')]],
-    ['/style.css',['text/css',read('style.css')]],
-    ['/logo.svg',['image/svg+xml',read('logo.svg')]],
-    ['/login.js',['text/javascript',read('login.js')]],
-    ['/app.bundle.js',['text/javascript',['engine.js','validation.js','xlsx-output.js','books.js','rule-import.js','app.js','workspace.js','actions.js','client.js'].map(read).join('\n;\n')]],
-    ['/sheets.js',['text/javascript',read('node_modules/@e965/xlsx/dist/xlsx.full.min.js')]],
-    ['/excel.js',['text/javascript',read('node_modules/fflate/umd/index.js')]]
+    ['/', ['text/html',read('src/web/index.html')]],
+    ['/style.css',['text/css',read('src/web/style.css')]],
+    ['/logo.svg',['image/svg+xml',read('src/web/logo.svg')]],
+    ['/login.js',['text/javascript',read('src/web/login.js')]],
+    ['/app.bundle.js',['text/javascript',bundle([...core,...shared,...ui,'src/web/client.js'])]],
+    ['/sheets.js',['text/javascript',read(libraries[0])]],
+    ['/excel.js',['text/javascript',read(libraries[1])]]
   ]);
   function drop(id){
     const s=sessions.get(id);
@@ -221,13 +221,13 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
       if(saving){
         const live=next.tables.filter(p=>p.enabled);
         const missing=E.teacherRest(live).filter(r=>!r.free.length);
-        const over=E.teacherMidday(live).filter(r=>r.afternoon>E.middayLimits.afternoon);
+        const over=E.limitReport(live).filter(r=>r.blocking);
         if(missing.length||over.length){
           // An unchanged legacy schedule must not prevent unrelated draft edits.
           const old=store.read(s.key,version).tables.filter(p=>p.enabled);
           const issues=[];
           if(missing.length)issues.push('未留出半天正课调休的教师有 '+missing.map(r=>r.teacher).join('、'));
-          if(over.length)issues.push('下午第一节超过 '+E.middayLimits.afternoon+' 天的教师有 '+over.map(r=>r.teacher).join('、'));
+          for(const r of over)issues.push(r.reason);
           requireThat(live.every(p=>old.some(t=>p.id===t.id&&isDeepStrictEqual(p,t))),422,issues.join('。'));
         }
       }
@@ -309,7 +309,7 @@ function calculate(res,workerData){
 }
 module.exports={createService};
 if(require.main===module){
-  const dir=path.join(__dirname,'data');
+  const dir=path.join(root,'data');
   fs.mkdirSync(dir,{mode:0o700,recursive:true});
   const app=createService({file:path.join(dir,'zhixu.sqlite')});
   app.server.on('error',err=>{console.error(err.code==='EADDRINUSE'?'端口 4386 已占用，请确认是否已启动排课服务。':'服务启动失败');process.exitCode=1});

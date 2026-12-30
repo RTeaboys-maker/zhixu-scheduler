@@ -75,7 +75,7 @@ function render(){
  }else if(page===2){
  html=header('任教计划','每班一行，课时按整个循环统计。点击科目下的教师或课时可编辑任务。',btn('下载模板','excelOut("template")')+btn('导入教学计划','importPanel(false)','primary')+btn('批量录入','batch()')+btn('＋ 添加任务','task(-1)','primary'))+planTabs()+(byClassPlan?classPlan():table('班级 科目 教师 已排/计划 连排 场地 来源 操作',p.tasks.map((q,i)=>row(esc(q.c),esc(q.s),esc(q.t),done(q)+' / '+q.n,q.b+' 节',esc(q.r||'—'),esc(q.period||q.source||'本表'),btn('编辑',`task(${i})`,'link')+btn('预排',`manual(${i})`,'link')+btn('移除',`removeTask(${i})`,'link')))));
  }else if(page===3){
- html=header('作息与规则','按班级、教师、学科或课程设置禁排。合班、连排和指定场地在任教计划中设置。',btn('导入其他课表规则','importRules()','primary')+btn('添加固定课','fixedPanel()','primary')+btn('早读日期','readingPanel()')+btn('节次名称','slotNames()')+btn('时段分类','segments()')+btn('教师互斥','mutex()')+btn('编辑周期作息','editTable('+db.tables.indexOf(p)+')','primary'))+platformView()+rulesView()+table('循环日 时段',p.days.map((a,d)=>row('第 '+(d+1)+' 天',esc(a.join('　')))))+`<div class="card">互斥教师　${esc(p.mutex.map(a=>a.join(' / ')).join('、')||'未设置')}</div>`;
+ html=header('作息与规则','按班级、教师、学科或课程设置禁排。合班、连排和指定场地在任教计划中设置。',btn('导入其他课表规则','importRules()','primary')+btn('添加固定课','fixedPanel()','primary')+btn('教师节次上下限','periodLimitPanel()')+btn('早读日期','readingPanel()')+btn('节次名称','slotNames()')+btn('时段分类','segments()')+btn('教师互斥','mutex()')+btn('编辑周期作息','editTable('+db.tables.indexOf(p)+')','primary'))+platformView()+rulesView()+table('循环日 时段',p.days.map((a,d)=>row('第 '+(d+1)+' 天',esc(a.join('　')))))+`<div class="card">互斥教师　${esc(p.mutex.map(a=>a.join(' / ')).join('、')||'未设置')}</div>`;
  }else if(page===4){
  html=header('场地管理','场地由全部课表共享。每次排课可单独选择是否考虑场地。',btn('＋ 添加场地','room(-1)','primary'))+table('名称 人数容量 同时班数 适用科目 禁排 状态 操作',db.rooms.map((r,i)=>row(esc(r.name),r.cap,r.limit,esc(r.subjects||'不限'),esc(r.ban||'—'),r.on?'可用':'停用',btn('编辑',`room(${i})`,'link'))));
  }else{
@@ -137,7 +137,7 @@ function editTable(i){
  next.plan=[];next.rules=[];next.labels=[];delete next.readingDays;
  }
  }
- E.slotInfo(next);next.backup={...a,backup:undefined};db.tables[i]=next;
+ checkLimitSlots(next);next.backup={...a,backup:undefined};db.tables[i]=next;
  }
  save();
  });
@@ -214,19 +214,19 @@ function mutex(){
 function accept(plan){
  const next={...p,plan},r=audit(next);
  if(r.errors.length){
-  if(!p.platform&&p.days.length!==12)throw Error(r.errors.join('\n'));
-  // Let users fix legacy 12-day schedules and imported drafts one teacher at a time.
+  if(!p.platform&&p.days.length!==12&&!E.periodLimits(p).length)throw Error(r.errors.join('\n'));
+  // Allow existing problems to be fixed one teacher at a time.
   const old=audit(p).errors;
   for(const msg of r.errors){
    const i=old.indexOf(msg);
    if(i<0)throw Error(msg);
    old.splice(i,1);
   }
-  // A single teacher-level warning can remain while an old excess improves.
-  if(p.days.length===12){
-   const before=new Map(E.teacherMidday([p]).map(r=>[r.teacher,r.afternoon]));
-   for(const {teacher,afternoon} of E.teacherMidday([next])){
-    if(afternoon>Math.max(E.middayLimits.afternoon,before.get(teacher)||0))throw Error('教师 '+teacher+' 的下午第一节已超过 '+E.middayLimits.afternoon+' 天，不能再增加。');
+  if(E.periodLimits(p).length){
+   const id=r=>JSON.stringify([r.teacher,r.key,r.type]);
+   const before=new Map(E.limitReport([p]).map(r=>[id(r),r.violation]));
+   for(const r of E.limitReport([next])){
+    if(r.blocking&&r.violation>(before.get(id(r))||0))throw Error(r.reason);
    }
   }
  }
@@ -265,11 +265,11 @@ function run(mode){
  if(mode!=='solo'&&ps.length<2)return toast('请先勾选至少两张课表');
  const merge=mode==='merge';
  const limit=E.middayLimits;
- const restRule=ps.every(t=>t.days.length===12)?'<p><b>正课硬性要求</b>　每位教师每 12 天至少留出一个教学日上午或下午，下午第一节最多排 '+limit.afternoon+' 天。早读、晚自习不计。'+
+ const restRule=ps.every(t=>t.days.length===12)?'<p><b>正课硬性要求</b>　每位教师每 12 天至少留出一个教学日上午或下午，早读、晚自习不计。'+
   (ps.length>1?'同一教师跨表合计。':'只排早读或晚自习时保留正课原安排。')+'</p>'+
   '<p><b>排课偏好</b>　上午第四节与下午第一节同日都有课的天数尽量不超过 '+limit.both+' 天，两节合计尽量不超过 '+limit.total+' 节。</p>':'';
  const chooseScope=mode==='solo'?`<p>全部时段按早读 → 正课 → 晚自习依次排完，最后统一复核。正课优先让每班的语数外、物化生、政史地每天各上一节，重复课尽量连排。同班同一晚，每位老师、每门学科最多 2 节。晚自习优先两节连排，奇数余课或确实排不开时允许单节。同班同科尽量不连续两晚，含循环首尾。跨班任教的老师尽量同晚带两个班，前后各两节，排不开可分晚。${esc(readingSummary(p))}</p><label>排课范围<select id="scope"><option value="">全部时段</option><option value="早自习">只排早读（早自习）</option><option value="正课">只排正课</option><option value="晚自习">只排晚自习</option></select></label><p>保留锁定课和跨时段连排。只排一段时，其他时段保持不变。未分类任务沿用实排分布，未排部分默认计入正课。只有一种时段时计入该时段。</p>`:'';
- show(merge?'合并课表':mode==='joint'?'联合排课':'独立排课',`<p>${esc(ps.map(a=>a.name).join('、'))}</p>${restRule}${chooseScope}${merge?field('总表名称','merged','合并总课表'):field('计算时间上限（秒）','secs',20,'number')}${mode==='solo'?check('unlimited','无限制',false)+'<small>不设计算截止时间，搜索完成后自动停止，可随时取消。</small>'+btn('排课前设置固定课','fixedPanel()','link'):''}${check('consider','考虑指定场地及容量',ps.some(a=>a.use))}${merge?'':'<small id="timeEstimate">'+solveEstimate(ps,ps.some(a=>a.use))+'</small>'}<p>${merge?'保留源表和已有时间，校验通过后生成新表。':'重排所选范围内未锁定的课程。复核通过后可选择采用，原表保留上一步备份。'}${ps.length>1?'各表须以相同日期为循环第 1 天。':'仅校验当前表。'}</p>${ps.length>1?check('aligned','已确认各表循环起点一致',false):''}`,()=>{
+ show(merge?'合并课表':mode==='joint'?'联合排课':'独立排课',`<p>${esc(ps.map(a=>a.name).join('、'))}</p>${periodLimitText(ps)}${restRule}${chooseScope}${merge?field('总表名称','merged','合并总课表'):field('计算时间上限（秒）','secs',20,'number')}${mode==='solo'?check('unlimited','无限制',false)+'<small>不设计算截止时间，搜索完成后自动停止，可随时取消。</small>'+btn('排课前设置固定课','fixedPanel()','link'):''}${check('consider','考虑指定场地及容量',ps.some(a=>a.use))}${merge?'':'<small id="timeEstimate">'+solveEstimate(ps,ps.some(a=>a.use))+'</small>'}<p>${merge?'保留源表和已有时间，校验通过后生成新表。':'重排所选范围内未锁定的课程。复核通过后可选择采用，原表保留上一步备份。'}${ps.length>1?'各表须以相同日期为循环第 1 天。':'仅校验当前表。'}</p>${ps.length>1?check('aligned','已确认各表循环起点一致',false):''}`,()=>{
  if(ps.length>1&&!$('aligned').checked)throw Error('请核对循环起点');
  const use=$('consider').checked;
  if(merge){
@@ -343,7 +343,7 @@ function startSolve(ps,use,secs,scope,resume){
  stop();
  if(!result.best)return report(result.errors.join('\n'),'未生成合格方案');
  const best=result.best.map(t=>({...t,use,enabled:false}));
- const r=E.audit(scope?[E.scoped(best[0],scope).table]:best,db.rooms,use,!scope||scope==='正课');
+ const r=E.audit(scope?[E.scoped(best[0],scope).table]:best,db.rooms,use,!scope||scope==='正课',true);
  if(!r.ok)return report([...r.errors,...r.missing].join('\n'));
  const full=scope?E.audit(best,db.rooms,use,true):r;
  lastSolveTimes.set(solveKey(ps,use,scope),result.elapsed);

@@ -5,7 +5,7 @@ const actions={
   excelOut,batch,task,manual,removeTask,segments,mutex,room,extend,toggle,withdraw,clearFree,
   undo,inspectRule,unlockAt,saveRules,csv,slotNames,planCell,chief,
   markRuleLine,clearRuleSlots,importRules,removeAutoRule,
-  lockLine,fixedPanel,readingPanel,
+  lockLine,fixedPanel,readingPanel,periodLimitPanel,editPeriodLimits,
   fixedClasses(select){modal.querySelectorAll('[name="fixedClass"]').forEach(el=>el.checked=select)},
   editChiefs(){byClassPlan=true;go(2)},
   planMode(mode){byClassPlan=mode;render()},

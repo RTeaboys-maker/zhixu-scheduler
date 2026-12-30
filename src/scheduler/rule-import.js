@@ -177,7 +177,7 @@ function transferRules(E,source,target,rooms,types){
    const {d,k}=pos,task=dict.get(t.id),i=next.plan.findIndex(v=>v.id===t.id&&v.d===d&&v.k===k);
    if(i>=0&&next.plan[i].lock)continue;
    const entry={q:task,d,k},why=state.check(entry,i<0?undefined:new Set([state.items[i]]))||
-    i<0&&state.rest?.conflict([],[entry]);
+    i<0&&(state.rest?.conflict([],[entry])||state.limits?.conflict([],[entry]));
    if(why||state.roomErrors.has(task)){skipped.add(name+'：'+(why||'场地不匹配'));continue}
    const band=E.periods.indexOf(E.category(next,d,k));
    if(i>=0)next.plan[i]={...next.plan[i],lock:true};

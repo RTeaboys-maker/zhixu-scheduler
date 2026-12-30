@@ -2,7 +2,7 @@
 const {execFileSync}=require('node:child_process');
 const path=require('node:path');
 const {createHash}=require('node:crypto');
-const E=require('./engine'),validate=require('./validation');
+const E=require('../scheduler/engine'),validate=require('../scheduler/validation');
 const {preset,index}=require('./books')(E);
 function check(ok){if(!ok)throw Error('平台快照内容不完整或格式不支持')}
 function decode(bytes){

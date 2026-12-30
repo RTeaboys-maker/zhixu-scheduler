@@ -2,7 +2,7 @@
 // Single timetable with one class per single-period lesson. Match a class's
 // occurrences to slots via augmenting paths, reserving cross-class constraints
 // first. More general resources are handled by the main solver.
-function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,period,coreSubject,nightOwner,nightNeighbors,nightOnly,nightRank,betterNight,deadline,optEnd,report,validate}){
+function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,makeLimits,period,coreSubject,nightOwner,nightNeighbors,nightOnly,nightRank,betterNight,deadline,optEnd,report,validate}){
  if(tasks.some(q=>q.b!==1||q.groups.length!==1))return;
  const shared=table.mutex.length||tasks.some(q=>q.kids.length||use&&q.r);
  const mutex=new Map(tasks.map(q=>[q.t,table.mutex.filter(pair=>pair.includes(q.t)).flat().filter(t=>t!==q.t)]));
@@ -82,7 +82,7 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
  if(winner)return {...winner,alternatives:finalists.slice(1).map(x=>x.plan)};
  function build(attempt){
   const occupied=new Map(),daily=new Map(),entries=[],movable=new Map();
-  const midday=makeMidday?.();
+  const midday=makeMidday?.(),quota=makeLimits?.();
   // Reserve before matching so that augmenting paths, synchronized blocks
   // and later swaps all respect the same day off. Vary it across retries.
   const reserved=new Map();
@@ -101,10 +101,12 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
   const subjectLoad=q=>load(distribution.get(q));
   for(const job of all)job.left=job.n;
   const regular=i=>slots[i].part==='上午'||slots[i].part==='下午';
-  const canAdd=(q,i)=>!midday||!q.t||!regular(i)||midday.can(q,slots[i].d,slots[i].k);
-  function countRegular(q,i,step){
-   if(!regular(i))return;
+  const canAdd=(q,i)=>!quota||!q.t||quota.can(q,slots[i].d,slots[i].k);
+  const quotaCost=(q,i)=>quota&&q.t?quota.penalty(q,slots[i].d,slots[i].k):0;
+  function countSlot(q,i,step){
    const {d,k}=slots[i];
+   if(q.t)quota?.add(q,d,k,step);
+   if(!regular(i))return;
    subjectLoad(q)[d]+=step;
    if(q.t)midday?.add(q,d,k,step);
   }
@@ -166,7 +168,7 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
     for(const counts of limits.get(q))counts[d]+=step;
     if(calendar.has(q))calendar.get(q)[d]+=step;
    }
-   countRegular(q,i,step);
+   countSlot(q,i,step);
    if(shared){
     if(step>0)occupants[i].add(q);else occupants[i].delete(q);
    }
@@ -179,8 +181,8 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
    entries.push({q,i,job,lock});
    classSet(q).add(i);account(q,i,1);
   }
-  function reserve(j,i){
-   place(j.q,i);j.left--;
+  function reserve(j,i,flexible=false){
+   place(j.q,i,flexible?j:undefined);j.left--;
   }
   for(const x of table.plan)if(x.lock){
    const q=dict.get(x.id),i=index[x.d][x.k];
@@ -190,9 +192,9 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
   const samePart=(i,k)=>slots[k]&&slots[i].d===slots[k].d&&slots[i].part===slots[k].part;
   const penalty=(q,i,n=1)=>{
    const d=slots[i].d;
-   if(slots[i].part==='晚上')return 40*(repeat(q,d)-attendanceBonus(q,i,n));
+   let extra=quotaCost(q,i)+(n===2?quotaCost(q,i+1):0);
+   if(slots[i].part==='晚上')return extra+40*(repeat(q,d)-attendanceBonus(q,i,n));
    const repeats=regular(i)?subjectLoad(q)[d]:0;
-   let extra=0;
    // Double blocks stay in one part of the day, but their second slot
    // can be the fourth morning period.
    if(midday&&q.t&&regular(i))for(let h=0;h<n;h++)extra+=midday.penalty(q,d,slots[i+h].k);
@@ -309,7 +311,8 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
     let selected,options,slack=Infinity;
     for(const u of units){
      if(!u.left)continue;
-     const free=u.choices.filter(x=>!taken.has(x.i)&&(!u.b||!taken.has(x.k))&&u.loads.every(([v,n])=>v[x.d]+n<=2));
+     const free=u.choices.filter(x=>!taken.has(x.i)&&canAdd(u.a.q,x.i)&&
+      (!u.b||!taken.has(x.k)&&canAdd(u.b.q,x.k))&&u.loads.every(([v,n])=>v[x.d]+n<=2));
      const available=u.b?new Set(free.map(x=>x.d)).size:free.length;
      if(available<u.left){if(u.b)blocked=u;return false}
      const delta=available-u.left;
@@ -320,7 +323,8 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
     // Prefer a gap only among placements of the same unit. A consecutive
     // night is always preferable to splitting a feasible double period.
     for(const opt of options){
-     opt.cost=repeat(a.q,opt.d)+(b&&a.q.nightSubject!==b.q.nightSubject?repeat(b.q,opt.d):0);
+     opt.cost=quotaCost(a.q,opt.i)+(b?quotaCost(b.q,opt.k):0)+
+      repeat(a.q,opt.d)+(b&&a.q.nightSubject!==b.q.nightSubject?repeat(b.q,opt.d):0);
      if(!b&&buddy[opt.i]!==undefined&&!taken.has(buddy[opt.i]))opt.cost+=0.5;
     }
     if(b&&subjects.length&&selected.left>1){
@@ -334,8 +338,10 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
      selected.left--;taken.add(i);if(b)taken.add(k);
      for(const [v,n] of loads)v[d]+=n;
      for(const v of subjects)v[d]++;
+     countSlot(a.q,i,1);if(b)countSlot(b.q,k,1);
      chosen.push([a,i]);if(b)chosen.push([b,k]);
      const found=search();
+     countSlot(a.q,i,-1);if(b)countSlot(b.q,k,-1);
      for(const v of subjects)v[d]--;
      for(const [v,n] of loads)v[d]-=n;
      taken.delete(i);if(b)taken.delete(k);selected.left++;
@@ -349,7 +355,7 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
     budget=120+2*group.reduce((n,j)=>n+j.left,0);
     blocked=null;
     if(search()){
-     for(const [j,i] of chosen)reserve(j,i);
+     for(const [j,i] of chosen)reserve(j,i,true);
      return true;
     }
     if(Date.now()>=deadline)return false;
@@ -377,7 +383,7 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
       for(const pos of adjacent(x.i)){
        const candidates=evening.filter(j=>nightOwner(j.q)===nightOwner(x.q)&&free(j,pos));
        const j=candidates.find(j=>j.q.s===x.q.s)||candidates[0];
-       if(j){reserve(j,pos);break}
+       if(j){reserve(j,pos,true);break}
       }
      }
     }
@@ -424,7 +430,12 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
     for(const {options} of requests.sort((a,b)=>a.order-b.order||a.options.length-b.options.length)){
      visited.clear();allocate(options);
     }
-    for(const {slot:{i,a,b}} of pairs.values()){reserve(a,i);reserve(b,i+1)}
+    for(const {slot:{i,a,b}} of pairs.values()){
+     // The pair options are cached. Earlier reservations may have used up
+     // this teacher's last day at the selected period. Match leftovers below.
+     if(!free(a,i)||!free(b,i+1))continue;
+     reserve(a,i,true);reserve(b,i+1,true);
+    }
    }
    const group=rows.get(c).filter(j=>j.left);
    for(const j of group){
@@ -438,7 +449,7 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
     // assignment along an alternating path within this class.
     const i=best(j.open.filter(x=>!owner.has(x)&&canAdd(j.q,x)),x=>penalty(j.q,x));
     if(i!==undefined){
-     owner.set(i,j);countRegular(j.q,i,1);return true;
+     owner.set(i,j);countSlot(j.q,i,1);return true;
     }
     for(const x of j.open){
      if(seen.has(x))continue;
@@ -446,13 +457,13 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
      if(!prev||prev===j)continue;
      // The provisional owner map can span many lessons for one teacher.
      // Reserve the replacement before recursing, and undo a failed path.
-     countRegular(prev.q,x,-1);
+     countSlot(prev.q,x,-1);
      if(canAdd(j.q,x)){
-      seen.add(x);countRegular(j.q,x,1);
+      seen.add(x);countSlot(j.q,x,1);
       if(assign(prev)){owner.set(x,j);return true}
-      countRegular(j.q,x,-1);
+      countSlot(j.q,x,-1);
      }
-     countRegular(prev.q,x,1);
+     countSlot(prev.q,x,1);
     }
     return false;
    }
@@ -466,12 +477,58 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
    }
    const list=[];
    for(const [i,j] of owner){
-    countRegular(j.q,i,-1);
+    countSlot(j.q,i,-1);
     place(j.q,i,j);
     if(!paired.has(j.q))list.push(entries.at(-1));
    }
    if(list.length>=2)movable.set(c,list);
   }
+  // A minimum may still be short after another class took the preferred
+  // times. Try a vacancy or a two-way exchange within this class and band.
+  // Entries without a job are locked or reserved for a hard block.
+  if(quota?.deficit){
+   const byClass=new Map();
+   for(const x of entries){
+    if(!byClass.has(x.q.c))byClass.set(x.q.c,new Map());
+    byClass.get(x.q.c).set(x.i,x);
+   }
+   const flexible=x=>x.job&&!paired.has(x.q);
+   function improve(a,i,row){
+    const old=a.i,b=row.get(i),before=quota.deficit;
+    if(b&&(!flexible(b)||b.q.t===a.q.t||!b.job.allowed.has(old)))return false;
+    account(a.q,old,-1);if(b)account(b.q,i,-1);
+    if(available(a.q,i)){
+     account(a.q,i,1);
+     if(!b||available(b.q,old)){
+      if(b)account(b.q,old,1);
+      if(quota.deficit<before){
+       if(b){b.i=old;row.set(old,b)}
+       else{row.delete(old);classSet(a.q).delete(old);classSet(a.q).add(i)}
+       a.i=i;row.set(i,a);
+       return true;
+      }
+      if(b)account(b.q,old,-1);
+     }
+     account(a.q,i,-1);
+    }
+    account(a.q,old,1);if(b)account(b.q,i,1);
+    return false;
+   }
+   for(let round=0;round<3&&quota.deficit;round++){
+    const before=quota.deficit;
+    for(const a of entries){
+     if(!quota.deficit||Date.now()>=deadline)break;
+     if(!a.q.t||!flexible(a))continue;
+     const row=byClass.get(a.q.c),from=slots[a.i];
+     const targets=a.job.ids.filter(i=>(from.part===slots[i].part||regular(a.i)&&regular(i))&&quotaCost(a.q,i)<0);
+     if(!targets.length)continue;
+     report('补足教师节次下限',entries.length,a.q,{attempt});
+     if(!targets.some(i=>slots[i].d===from.d&&improve(a,i,row)))targets.some(i=>slots[i].d!==from.d&&improve(a,i,row));
+    }
+    if(quota.deficit>=before)break;
+   }
+  }
+  if(quota?.errors().length)return;
   const plan=()=>entries.map(({q,i,lock})=>({id:q.id,d:slots[i].d,k:slots[i].k,lock}));
   report('复核',entries.length,null,{attempt},true);
   const initial=plan();
@@ -494,10 +551,14 @@ function matchClasses({table,use,tasks,jobs,constraints,restChoices,makeMidday,p
    const sameDay=slots[a.i].d===slots[b.i].d;
    if(a.q===b.q||sameDay&&!(midday&&regular(a.i)&&regular(b.i))||!a.job.allowed.has(b.i)||!b.job.allowed.has(a.i))continue;
    account(a.q,a.i,-1);account(b.q,b.i,-1);
-   if(available(a.q,b.i)&&available(b.q,a.i)&&penalty(a.q,b.i)+penalty(b.q,a.i)<penalty(a.q,a.i)+penalty(b.q,b.i)){
-    [a.i,b.i]=[b.i,a.i];changes++;
-   }
+   const swap=available(a.q,b.i)&&available(b.q,a.i)&&penalty(a.q,b.i)+penalty(b.q,a.i)<penalty(a.q,a.i)+penalty(b.q,b.i);
+   if(swap)[a.i,b.i]=[b.i,a.i];
    account(a.q,a.i,1);account(b.q,b.i,1);
+   if(swap&&quota?.deficit){
+    account(a.q,a.i,-1);account(b.q,b.i,-1);
+    [a.i,b.i]=[b.i,a.i];
+    account(a.q,a.i,1);account(b.q,b.i,1);
+   }else if(swap)changes++;
   }
   const improved=plan();
   if(changes&&validate(improved))return {plan:improved,firstAt,changes,attempt};

@@ -1,4 +1,4 @@
-const {test}=require('node:test'),assert=require('node:assert/strict'),E=require('./engine'),demo=require('./demo');
+const {test}=require('node:test'),assert=require('node:assert/strict'),E=require('../src/scheduler/engine'),demo=require('../src/scheduler/demo');
 const one=(name='A',slot='08:00-08:45')=>({name,days:[[slot]],mutex:[],tasks:[{id:name,c:name,s:'语文',t:'张',n:1,b:1,size:30}],plan:[{id:name,d:0,k:0,lock:true}]});
 function threeBands(){
  const p=one();
@@ -193,7 +193,7 @@ test('调休不能被固定课、跨表固定规则或手动调课占满，允�
  p.id='to';
  p.plan=p.plan.filter(x=>x.id!=='1'||x.d!==11);
  p.teachers={'1':'甲'};
- const imported=require('./rule-import')(E,source,p,[],['fixed']);
+ const imported=require('../src/scheduler/rule-import')(E,source,p,[],['fixed']);
  assert.match(imported.skipped.join(),/调休/);
  assert.deepEqual(imported.next.plan,p.plan);
  assert.throws(()=>E.fixActivities(p,[],['1'],[[11,1]],'班会',true,false,()=>'fixed'),/调休/);
@@ -323,6 +323,119 @@ test('旧表已排齐时，分别优化午间两节的同日天数和总节数�
   for(const lock of p.plan.filter(x=>x.lock))assert.ok(r.best[0].plan.some(x=>x.id===lock.id&&x.lock&&x.d===lock.d&&x.k===lock.k));
   assert.deepEqual(p,before);
  }
+});
+test('节次限额可替换或停用旧表默认下1上限，仍保留午间统计和调休',()=>{
+ const p=middayCycle([0,1,2],[0,1,2,3,4,5,6,7,8]);
+ assert.deepEqual(E.periodLimits(p),[{key:'下午1',type:'max',days:8}]);
+ assert.deepEqual(E.periodLimits(threeBands()),[]);
+ for(const limits of [[],[{key:'上午4',type:'max',days:3}]]){
+  p.periodLimits=limits;
+  const before=structuredClone(p),r=E.solve([p],[],false,1000);
+  assert.ok(r.best,r.errors.join());assert.ok(E.audit(r.best,[],false,true).ok);
+  assert.deepEqual(E.periodLimits(r.best[0]),limits);
+  assert.equal(E.teacherMidday(r.best)[0].afternoon,9);
+  assert.ok(E.teacherRest(r.best)[0].free.length);
+  assert.deepEqual(p,before);
+ }
+ p.periodLimits[0].days=2;
+ assert.equal(E.limitReport([p])[0].violation,1);
+ const failed=E.solve([p],[],false,1000,undefined,'正课');
+ assert.ok(!failed.best);assert.match(failed.errors.join(),/甲/);
+});
+test('节次限额按教师跨班计数，已排齐的旧表也能满足同节次上下限',()=>{
+ const p=middayCycle([0,1],[2,3]);
+ p.slotNames.上午2='晨间第二节';
+ p.periodLimits=['min','max'].map(type=>({key:'上午2',type,days:2}));
+ for(const x of p.plan)x.lock=x.d%2===0;
+ // Trigger the fast path for existing full schedules without adding new teachers.
+ for(const id of ['3','4']){
+  p.tasks.push({id,c:id,t:'',activity:true,s:'活动',b:1,n:48,period:'正课'});
+  for(let d=0;d<12;d++)for(let k=1;k<=4;k++)p.plan.push({id,d,k,lock:true});
+ }
+ const low=E.limitReport([p]).find(r=>r.type==='min');
+ assert.deepEqual([low.teacher,low.band,low.actual,low.violation],['甲','正课',0,2]);
+ assert.ok(!E.audit([p],[],false,true).ok);
+ const before=structuredClone(p);
+ for(const scope of ['正课','']){
+  const r=E.solve([p],[],false,2000,undefined,scope);
+  assert.ok(r.best,r.errors.join());assert.ok(E.audit(r.best,[],false,true).ok);
+  const lessons=r.best[0].plan.filter(x=>['am','pm'].includes(x.id)&&x.k===2);
+  assert.equal(new Set(lessons.map(x=>x.d)).size,2);
+  const report=E.limitReport(r.best);
+  assert.equal(report.length,2);
+  assert.ok(report.every(row=>row.teacher==='甲'&&row.actual===2&&row.violation===0));
+  for(const row of report)assert.deepEqual(row.dates,lessons.map(x=>x.d+1).sort((a,b)=>a-b));
+  assert.deepEqual(p,before);
+ }
+ p.plan.forEach(x=>x.lock=true);
+ const bad=E.solve([p],[],false,1000);
+ assert.ok(!bad.best);assert.match(bad.errors.join(),/甲/);
+});
+test('工作台仅标记超限教师对应的节次，连排逐节判断，下限不足不误标已有课',()=>{
+ const p=middayCycle([0,1],[2]);
+ p.tasks[0].b=2;p.tasks[0].n=4;
+ for(const x of p.plan)if(x.id==='am')x.k--;
+ p.tasks.push({id:'other',c:'3',t:'乙',s:'语文',n:1,b:1,period:'正课'});
+ p.plan.push({id:'other',d:0,k:4});
+ p.periodLimits=[{key:'上午4',type:'max',days:1},{key:'下午1',type:'min',days:2}];
+ const board=E.boardStatus(p,[]);
+ assert.ok(E.limitReport([p]).some(r=>r.type==='min'&&r.blocking));
+ for(const i of [0,1]){
+  assert.match(board.issues[i],/甲.*午前.*超过 1 天/);
+  assert.equal(board.issueAt(i,3),'');
+  assert.equal(board.issueAt(i,4),board.issues[i]);
+ }
+ assert.deepEqual(board.issues.slice(2),['','']);
+ p.periodLimits[0].days=0;
+ assert.match(E.boardStatus(p,[]).issues[3],/乙.*超过 0 天/);
+ p.periodLimits=[];
+ assert.ok(E.boardStatus(p,[]).issues.every(why=>!why));
+});
+test('节次限额在手动预览中检查下限，允许同节次跨日移动和草稿继续补排',()=>{
+ const p=middayCycle([0,1],[]);
+ p.periodLimits=[{key:'上午4',type:'min',days:2}];
+ const preview=E.boardStatus(p,[]).preview(0);
+ for(let i=0;i<2;i++){
+  assert.ok(preview(-1,0,2));
+  assert.equal(preview(-1,2,4),'');
+ }
+ p.plan.pop();
+ assert.equal(E.audit([p],[],false,true).errors.length,0);
+ assert.equal(E.limitReport([p])[0].violation,1);
+ const result=E.solve([p],[],false,1000,undefined,'正课');
+ assert.ok(result.best,result.errors.join());
+ assert.equal(E.limitReport(result.best)[0].actual,2);
+});
+test('节次限额支持单排早读和晚自习，未选时段保持原位且教师按时段分开检查',()=>{
+ const p=threeBands();
+ p.periodLimits=[{key:'早读1',type:'min',days:2},{key:'晚上1',type:'max',days:2},{key:'上午1',type:'max',days:0}];
+ const reading=E.solve([p],[],false,1000,undefined,'早自习');
+ assert.ok(reading.best,reading.errors.join());
+ const readers=E.limitReport(reading.best).filter(v=>v.key==='早读1');
+ assert.deepEqual(readers.map(v=>[v.teacher,v.actual,v.dates]),[['甲',2,[1,3]]]);
+ const night=E.solve([p],[],false,1000,undefined,'晚自习');
+ assert.ok(!night.best);
+ p.periodLimits[1].days=3;
+ const placed=E.solve([p],[],false,1000,undefined,'晚自习');
+ assert.ok(placed.best,placed.errors.join());
+ assert.ok(placed.best[0].plan.some(x=>x.id==='math'&&x.d===2&&x.k===1&&x.lock));
+ const rows=E.limitReport(placed.best).filter(v=>v.key==='晚上1');
+ assert.deepEqual(rows.map(v=>[v.teacher,v.actual]),[['丙',3]]);
+ assert.ok(!E.solve([p],[],false,1000).best);
+});
+test('节次限额跨表按同一教师和日期去重，跨表合计超过上限不能启用',()=>{
+ const tables=['1','2'].map((id,i)=>({
+  name:id,mutex:[],days:Array.from({length:4},()=>[i?'09:00-09:45':'08:00-08:45','10:00-10:45']),
+  tasks:[{id,c:id,s:'数学',t:'甲',n:2,b:1,period:'正课'}],
+  plan:[0,1+i].map(d=>({id,d,k:0,lock:true})),periodLimits:[{key:'上午1',type:'max',days:2}]
+ }));
+ assert.ok(tables.every(p=>E.audit([p],[],false,true).ok));
+ assert.ok(!E.audit(tables,[],false,true).ok);
+ assert.ok(!E.solve(tables,[],false,1000).best);
+ assert.deepEqual(E.limitReport(tables)[0].dates,[1,2,3]);
+ tables[1].plan[1].d=1;
+ assert.ok(E.audit(tables,[],false,true).ok);
+ assert.ok(E.solve(tables,[],false,1000).best);
 });
 test('9天循环，每日节次可不同，锁定保留',()=>{
  const a=one();a.days=Array.from({length:9},(_,d)=>d<8?['08:00-08:45','09:00-09:45']:['08:00-08:45']);a.tasks[0].n=17;

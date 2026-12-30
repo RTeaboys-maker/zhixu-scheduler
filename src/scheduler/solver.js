@@ -7,34 +7,6 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
   const state=prepare(tables,rooms,use,requireRest);
   return !state.errors.length&&!state.missing.length;
  }
- // An optimistic capacity bound. Count distinct clock slots so the same
- // option in several classes doesn't increase a teacher's available time.
- // Two schools' first afternoon periods may fall at different times.
- function afternoonFits(midday,teacher,group,need){
-  const row=midday.staff.get(teacher),left=midday.limit.afternoon-(row?.afternoon||0);
-  if(need<=left||left<0)return true;
-  const other=new Set(),byDay=Array.from({length:12},()=>new Set());
-  let forced=0;
-  for(const {job,free} of group){
-   let ordinary=0;
-   for(const x of free){
-    if(!(midday.mark(x.q,x.d,x.k)&2))ordinary++;
-    for(let h=0;h<x.list.length;h++){
-     const key=x.d+'@'+x.list[h];
-     if(midday.afternoonSlot(x.q,x.d,x.k+h))byDay[x.d].add(key);
-     else other.add(key);
-    }
-   }
-   forced+=Math.max(0,job.left-ordinary);
-  }
-  if(byDay.filter((day,d)=>day.size&&!row?.pm[d]).length<=left)return true;
-  const capacity=skipOther=>{
-   const slots=byDay.map(day=>skipOther?[...day].filter(t=>!other.has(t)).length:day.size);
-   const booked=slots.reduce((n,v,d)=>n+(row?.pm[d]?v:0),0);
-   return booked+slots.filter((_,d)=>!row?.pm[d]).sort((a,b)=>b-a).slice(0,left).reduce((n,v)=>n+v,0);
-  };
-  return forced<=capacity(false)&&need<=other.size+capacity(true);
- }
  // Remove a half-day from consideration only if reserving it would leave
  // too few options for a task or too few distinct slots for the teacher.
  function restOptions(rest,open,errors){
@@ -48,10 +20,6 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
   }
   for(const [teacher,group] of groups){
    const need=group.reduce((n,{job})=>n+job.left*job.q.b,0);
-   if(!afternoonFits(rest.midday,teacher,group,need)){
-    errors.push('教师 '+teacher+' 在下午第一节最多排 '+rest.midday.limit.afternoon+' 天的限制下可用位置不足，请核对课时、锁定和禁排。');
-    continue;
-   }
    const row=rest.staff.get(teacher),empty=row.calendar&~row.busy;
    if(!empty)continue; // No regular tasks, or already blocked by locks.
    const halves=[];
@@ -274,7 +242,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
       if(z)moves.push({q:z.q,d,k});
       if(c&&y)moves.push({q:y.q,...c});
       const load=!night&&state.rest?.assess(skip,moves);
-      if(!load?.reason&&(midday?load.gain>0:!load||load.gain>=0)&&!moves.some(v=>state.check(v,skip))){
+      if(!load?.reason&&(midday?load.gain>0:!load||load.gain>=0)&&!moves.some(v=>state.check(v,skip))&&!state.limits?.conflict(skip,moves)){
        unplace(x);if(z)unplace(z);if(c&&y)unplace(y);
        move(x,e,h);if(z)move(z,d,k);if(c&&y)move(y,c.d,c.k);
        scores[d]=first;if(e!==d)scores[e]=second;if(third)scores[c.d]=last;
@@ -371,7 +339,8 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
      if((after<before||after===before&&benefit>0)&&Number.isFinite(score(d)+score(e))){
       const skip=new Set([...left,...right]);
       const fits=(xs,to)=>xs.every((x,j)=>!x||!state.check({q:x.q,d:to.d,k:to.ks[j]},skip));
-      if(fits(left,b)&&fits(right,a)){
+      const moved=(xs,to)=>xs.flatMap((x,j)=>x?[{q:x.q,d:to.d,k:to.ks[j]}]:[]);
+      if(fits(left,b)&&fits(right,a)&&!state.limits?.conflict(skip,[...moved(left,b),...moved(right,a)])){
        for(const x of skip)if(x)unplace(x);
        left.forEach((x,j)=>move(x,e,b.ks[j]));
        right.forEach((x,j)=>{if(x)move(x,d,a.ks[j])});
@@ -514,7 +483,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
   }
   if(ruleErrors.length)return {errors:ruleErrors};
   const base=verifyOnly?tables:tables.map(p=>({...p,plan:p.plan.filter(x=>x.lock)}));
-  const {tasks,counts,errors,missing,choices,check,put,remove,used,actual,rest}=prepare(base,rooms,use,requireRest&&verifyOnly===true);
+  const {tasks,counts,errors,missing,choices,check,put,remove,used,actual,rest,limits}=prepare(base,rooms,use,requireRest&&verifyOnly===true);
   if(requireRest&&rest&&!verifyOnly){
    for(const reason of rest.errors())errors.push(reason+'。请先核对锁定课或跨时段连排的位置。');
   }
@@ -587,7 +556,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
   const nightDemand=new Map(),open=new Map();
   for(const j of jobs){
    const free=j.opts.filter(x=>!check(x)),q=j.q;
-   if(requireRest&&rest&&q.t)open.set(j,free);
+   if((requireRest&&rest||limits)&&q.t)open.set(j,free);
    if(free.length<j.left)errors.push(q.name+' 可用位置不足，请检查锁定、场地或禁排');
    if(!j.opts.length||!j.opts.every(x=>x.list.every((_,h)=>period(base[q.i],x.d,x.k+h)==='晚上')))continue;
    for(const c of q.groups)for(const what of q.nightKeys){
@@ -611,6 +580,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
    }
    if(n>capacity)errors.push(c+' · '+what+' 晚自习每晚最多 2 节，待排 '+n+' 节，仅剩 '+capacity+' 个可用位置，请核对计划、锁定和禁排。');
   }
+  if(limits)errors.push(...limits.preflight(open));
   const restChoices=restOptions(requireRest&&rest,open,errors);
   if(errors.length)return {errors};
   if(Date.now()>=end)return {errors:['时间已到，尚未找到合格方案，可增加时间重试']};
@@ -624,12 +594,12 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
    const p=tables[0],dict=new Map(tasks.map(q=>[q.id,q]));
    const plan=p.plan.map(x=>({...x})),state=prepare([{...p,plan}],rooms,use,requireRest);
    if(state.missing.length||plan.length!==tasks.reduce((n,q)=>n+q.n,0))return;
-   if(requireRest&&state.rest?.errors().length)return;
+   if(requireRest&&state.rest?.errors().length||state.limits?.errors().length)return;
    const items=state.items;
    for(const x of items)x.q=dict.get(x.q.id);
    const movable=items.filter(x=>!x.lock);
    const days=state.used;
-   const valid=x=>!state.check(x,new Set([x]))&&(!requireRest||!state.rest?.errors().length);
+   const valid=x=>!state.check(x,new Set([x]))&&(!requireRest||!state.rest?.errors().length)&&!state.limits?.errors().length;
    const place=(x,d,k)=>{
     state.remove(x);
     x.d=d;x.k=k;state.put(x);
@@ -716,7 +686,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
   const repaired=repair();
   const existing=repaired&&nightOnly?nightRank(repaired.best[0]):null;
   if(repaired&&(!nightOnly||existing.every(v=>v===0)))return finish(repaired);
-  if(matchClasses&&tables.length===1&&(nightOnly||large||total>=80||restChoices.size)&&jobs.length&&Date.now()<end){
+  if(matchClasses&&tables.length===1&&(nightOnly||large||total>=80||restChoices.size||limits?.deficit)&&jobs.length&&Date.now()<end){
    const p=tables[0],dict=new Map(tasks.map(q=>[q.id,q]));
    const validate=plan=>{
     const s=prepare([{...p,plan}],rooms,use,requireRest);
@@ -724,7 +694,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
     for(const x of s.items)x.q=dict.get(x.q.id);
     return constraints.every(r=>satisfied(r,s.used));
    };
-   const result=matchClasses({table:p,rooms,use,tasks,jobs,constraints,restChoices,makeMidday:midday&&rest.makeMidday,period,coreSubject,nightOwner,nightNeighbors,nightOnly,nightRank,betterNight,deadline:Date.now()+(end-Date.now())*0.7,optEnd,report,validate});
+   const result=matchClasses({table:p,rooms,use,tasks,jobs,constraints,restChoices,makeMidday:midday&&rest.makeMidday,makeLimits:limits?.fresh,period,coreSubject,nightOwner,nightNeighbors,nightOnly,nightRank,betterNight,deadline:Date.now()+(end-Date.now())*0.7,optEnd,report,validate});
    if(result){
     const {plan,firstAt,changes,attempt,alternatives=[]}=result;
     if(existing&&!betterNight(result.rank,existing))return finish(repaired,[plan,...alternatives]);
@@ -740,7 +710,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
   const trackNights=jobs.some(j=>j.opts.some(includesNight));
   let bestRank;
   function cost(x){
-   let v=midday?.penalty(x.q,x.d,x.k)||0;
+   let v=(midday?.penalty(x.q,x.d,x.k)||0)+(limits?.penalty(x.q,x.d,x.k)||0);
    const core=x.q.core&&category(base[x.q.i],x.d,x.k)==='正课'?x.q.core:'';
    const evening=includesNight(x);
    let otherClassHours=0;
@@ -791,7 +761,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
     for(let i=z.prev+1;i<z.opts.length;i++){
      const x=z.opts[i];
      if(z.rest&&!(z.halves&~(z.rest.busy|x.halves)))continue;
-     if(midday&&!midday.can(x.q,x.d,x.k))continue;
+     if(limits&&!limits.can(x.q,x.d,x.k))continue;
      if(!check(x))free.push({x,i});
     }
     if(free.length<z.left){blocked=z.q.name;return false}

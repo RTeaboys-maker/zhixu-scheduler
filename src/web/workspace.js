@@ -105,6 +105,13 @@ function lockLine(axis,index,k){
 }
 function grid(){
  const a=gridData=Books.index(p);
+ // Share colors across the pinned and hover tables. Use a golden-angle
+ // step so neighboring classes are easy to tell apart. Only numeric CSS
+ // classes reach the markup, including for custom class names.
+ a.classColors=new Map(a.classes.map((c,i)=>{
+  const tone=(84+55*i)%144;
+  return [c,'hue-'+Math.floor(tone/12)+' tint-'+tone%12];
+ }));
  const group=q=>[E.split(q.c),[q.t],[q.r],E.split(q.students)][view];
  const list=view===4?[]:view===0?a.classes:unique(p.tasks.flatMap(group));
  if(!list.includes(who))who=list[0]||'';
@@ -115,7 +122,7 @@ function grid(){
  const classes=chosen?E.split(chosen.c):[];
  const cache=new Map();
  paint=(x,d,k,c)=>{
-  const actual=x?status.issues[x.i]:status.empty(d,k,view===1?who:'',view===2?who:'',c);
+  const actual=x?status.issueAt(x.i,k):status.empty(d,k,view===1?who:'',view===2?who:'',c);
   const normal=actual?['gray',actual]:['',''];
   if(!chosen)return normal;
   if(x?.i===picked)return ['red',actual||'选中'];
@@ -131,7 +138,7 @@ function grid(){
   cache.set(key,result);return result;
  };
  let html=`<div class="row"><div class="tabs">${tabs}</div>${view===4?'':`<select data-change="who">${options(list,who)}</select>`}<span class="grow"></span>${readonly?'':chosen?btn('取消选中','go(1)')+btn(p.plan[picked].lock?'解锁':'锁定','toggle()')+btn('撤回','withdraw()'):btn('添加固定课','fixedPanel()')+btn('手工预排','go(2)')+btn('清空未锁定','clearFree()')+btn('还原上一步','undo()')}</div>`;
- html+=`<div class="legend row"><span class="red">选中</span><span class="blue">可直接调换</span><span class="gray">禁排或冲突</span><span class="yellow">该教师其他课</span><span>未标记</span><small>点击行列标题批量锁定或解锁。悬停时教师课表显示在鼠标另一侧，按 F 临时换边。点蓝格调课，按 Esc 取消。</small></div>`;
+ html+=`<div class="legend row"><span class="red">选中</span><span class="blue">可直接调换</span><span class="gray">禁排或冲突</span><span class="yellow">该教师其他课</span><span>未标记</span><small>点击行列标题批量锁定或解锁。教师浮窗用彩色标签区分班级，显示在鼠标另一侧，按 F 临时换边。点蓝格调课，按 Esc 取消。</small></div>`;
  if(view!==4&&!who||!a.classes.length)return html+'<div class="card">暂无数据，请先在任教计划中设置。</div>';
  const button=(x,d,k,c='')=>{
   const [color,why]=paint(x,d,k,c),q=x?.q;
@@ -165,18 +172,23 @@ function grid(){
 }
 function mini(t,pin){
  if(!t)return '';
- const {slots,cells,axis}=gridData;
+ const {slots,cells,axis,classColors}=gridData;
  const content=axis.map(({label})=>'<tr><th>'+esc(label)+'</th>'+slots.map((day,d)=>{
   const k=day.findIndex(x=>x.label===label);
   if(k<0)return '<td>—</td>';
   const x=cells[d][k].find(v=>v.q.t===t);
-  const reason=x?gridData.status.issues[x.i]:gridData.status.empty(d,k,t);
-  let color=x?.i===picked?'red':reason?'gray':x?'yellow':'';
+  const reason=x?gridData.status.issueAt(x.i,k):gridData.status.empty(d,k,t);
+  let color=x?.i===picked?'red':reason?'gray':x&&pin?'yellow':'';
   if(!x&&!reason&&chosen&&pin){
    const other=cells[d][k].find(y=>y.cs.includes(E.split(chosen.c)[0]));
    color=paint(other,d,k)[0];
   }
-  return `<td class="${color}">${x?esc(x.q.s+' '+x.q.c):''}</td>`;
+  if(!x)return `<td class="${color}"></td>`;
+  // Keep the whole cell for the swap status and give every member of a
+  // combined class its own badge, even on selected and blocked lessons.
+  const labels=x.cs.map(c=>`<span class="class-chip ${classColors.get(c)}">${esc(c)}</span>`).join('+');
+  const fill=color||(x.cs.length===1?'class-fill '+classColors.get(x.cs[0]):'');
+  return `<td class="${fill}">${esc(x.q.s)} ${labels}</td>`;
  }).join('')+'</tr>').join('');
  return `<div class="mini"><b>${esc(t)}　${pin?'已固定':'悬停预览'}</b><table><thead><tr><th>节次</th>${slots.map((_,d)=>`<th>${d+1}</th>`).join('')}</tr></thead><tbody>${content}</tbody></table></div>`;
 }
@@ -244,6 +256,124 @@ function readingSummary(t){
  const off=t.days.map((_,d)=>d).filter(d=>!t.readingDays.includes(d)).map(d=>d+1);
  return '每班早读 '+t.readingDays.length+' 节，每个早读日一节'+(off.length?'，第 '+off.join('、')+' 天不排早读':'')+'。';
 }
+function periodLimitName(key){
+ const n=Number(key.match(/\d+$/)[0]),part=key.replace(/\d+$/,'');
+ return part==='早读'&&n===1?'早读':part+'第'+('〇一二三四五六七八九十'[n]||n)+'节';
+}
+function limitSlots(t){
+ const slots=new Map();
+ for(const {key,part,i,label,custom} of E.slotInfo(t).flat()){
+  if(!slots.has(key))slots.set(key,{key,part,i,label:custom?label+'（'+periodLimitName(key)+'）':periodLimitName(key),count:0});
+  slots.get(key).count++;
+ }
+ return slots;
+}
+function checkLimitSlots(t){
+ const slots=limitSlots(t);
+ for(const rule of t.periodLimits||[]){
+  if(!slots.has(rule.key)||rule.days>t.days.length||rule.type==='min'&&rule.days>slots.get(rule.key).count)
+   throw Error('新作息与「'+periodLimitName(rule.key)+'」的限制不兼容，请先在「教师节次上下限」修改或删除该规则。');
+ }
+}
+function periodLimitRows(rules){
+ const slots=[...limitSlots(p).values()].sort((a,b)=>'早读上午下午晚上'.indexOf(a.part)-'早读上午下午晚上'.indexOf(b.part)||a.i-b.i);
+ return rules.map(({key,type,days},i)=>{
+  const choices=slots.map(s=>'<option value="'+esc(s.key)+'" '+(key===s.key?'selected':'')+'>'+esc(s.label)+'</option>').join('');
+  return '<div class="row" data-limit-row><label class="grow">节次<select name="limitKey">'+choices+'</select></label>'+
+   '<label>限制<select name="limitType"><option value="max">上限（最多）</option><option value="min" '+(type==='min'?'selected':'')+'>下限（至少）</option></select></label>'+
+   '<label>天数<input name="limitDays" type="number" min="0" max="'+p.days.length+'" step="1" required value="'+esc(days)+'"></label>'+
+   btn('删除',"editPeriodLimits('remove',"+i+")",'danger')+'</div>';
+ }).join('')||'<p>未设置节次限制。添加一条规则后，可选择节次和天数。</p>';
+}
+function periodLimitValues(){
+ return [...modal.querySelectorAll('[data-limit-row]')].map(node=>({
+  key:node.querySelector('[name="limitKey"]').value,type:node.querySelector('[name="limitType"]').value,days:node.querySelector('[name="limitDays"]').value
+ }));
+}
+function editPeriodLimits(action,i){
+ const container=$('periodLimitRows');
+ if(readonly||!container)return;
+ let rules=periodLimitValues();
+ if(action==='reset')rules=E.periodLimits({...p,periodLimits:undefined});
+ if(action==='remove')rules.splice(i,1);
+ if(action==='add'){
+  const keys=[...limitSlots(p).keys()];
+  let next;
+  for(const type of ['max','min']){
+   const key=keys.find(k=>!rules.some(r=>r.type===type&&r.key===k));
+   if(key){next={key,type,days:type==='max'?p.days.length:1};break}
+  }
+  if(!next){$('err').textContent='所有节次均已有上限和下限，请修改现有规则。';return}
+  rules.push(next);
+ }
+ $('err').textContent='';
+ container.innerHTML=periodLimitRows(rules);
+ if(action==='add')container.querySelector('[data-limit-row]:last-child select').focus();
+}
+function periodLimitPanel(){
+ if(readonly)return;
+ const current=E.periodLimits(p),defaults=E.periodLimits({...p,periodLimits:undefined});
+ show('教师节次上下限','<p>每 '+p.days.length+' 天为一个循环，按教师跨班、跨学科统计。同一节次每天最多计 1 天。下限适用于该时段有任教计划的教师。</p>'+
+  '<div class="row">'+btn('＋ 添加规则',"editPeriodLimits('add')")+
+  btn('恢复默认',"editPeriodLimits('reset')",'link')+'<small>默认'+(defaults.length?'下午第一节最多 '+defaults[0].days+' 天':'不限制节次')+'</small></div>'+
+  '<div id="periodLimitRows">'+periodLimitRows(current)+'</div>'+
+  '<p>同一节次可同时设置上限和下限。上限为 0 表示该节次不安排教师。删除全部规则后不再限制节次。修改后课表保存为草稿，已有课程保持原位。</p>',()=>{
+   const slots=limitSlots(p),bounds=new Map(),periodLimits=[];
+   for(const r of periodLimitValues()){
+    const slot=slots.get(r.key),days=Number(r.days);
+    if(!slot||!['max','min'].includes(r.type))throw Error('请选择有效节次及限制类型。');
+    const min=r.type==='min'?1:0;
+    if(!r.days||!Number.isInteger(days)||days<min||days>p.days.length)throw Error(slot.label+'的天数应为 '+min+' 至 '+p.days.length+' 的整数。');
+    if(min&&days>slot.count)throw Error('作息中仅有 '+slot.count+' 天设有'+slot.label+'，请降低下限。');
+    const range=bounds.get(r.key)||{};
+    if(range[r.type]!==undefined)throw Error(slot.label+'的'+(min?'下限':'上限')+'重复，请合并为一条。');
+    range[r.type]=days;
+    if(range.min>range.max)throw Error(slot.label+'的下限不能大于上限。');
+    bounds.set(r.key,range);
+    periodLimits.push({key:r.key,type:r.type,days});
+   }
+   const same=rules=>rules.length===periodLimits.length&&rules.every(({key,type,days})=>periodLimits.some(r=>r.key===key&&r.type===type&&r.days===days));
+   if(same(current))return;
+   const next={...p,periodLimits};
+   if(same(defaults))delete next.periodLimits;
+   change(next,'已更新教师节次上下限，原排课位置保留');
+  },'保存规则');
+}
+function periodLimitText(tables,scope=''){
+ const rules=E.combineLimits(tables).filter(r=>!scope||E.limitBand(r.key)===scope);
+ if(!rules.length)return '';
+ const slots=tables.length===1?limitSlots(tables[0]):null;
+ const lines=rules.map(r=>(slots?.get(r.key)?.label||periodLimitName(r.key))+(r.type==='max'?'最多 ':'至少 ')+r.days+' 天');
+ return '<p><b>硬性限制</b>　'+esc(lines.join('，'))+'。'+(tables.length>1?'同一教师跨表合计，同一节次取较严格的限制。':'')+'</p>';
+}
+function teacherLimitSummary(tables,scope){
+ const edit=!readonly&&tables.length===1&&tables[0]===p&&page===5;
+ const text=periodLimitText(tables,scope);
+ if(!text&&!edit)return '';
+ const reports=E.limitReport(tables).filter(r=>!scope||scope===r.band);
+ const groups=new Map();
+ for(const r of reports){
+  const id=r.key+r.type;
+  if(!groups.has(id))groups.set(id,[]);
+  groups.get(id).push(r);
+ }
+ let html='<div class="card"><div class="row"><b class="grow">教师节次上下限</b>'+(edit?btn('设置节次上下限','periodLimitPanel()'):'')+'</div>'+
+  (text||'<p>当前课表未设置教师节次限制。</p>');
+ if(text&&!groups.size)html+='<p>暂无对应时段的任教计划。</p>';
+ for(const list of groups.values()){
+  list.sort((a,b)=>b.violation-a.violation||a.teacher.localeCompare(b.teacher,'zh'));
+  const {key,type,days,label}=list[0],max=type==='max';
+  const name=esc(label===key?key.replace('上午','上').replace('下午','下').replace('晚上','晚'):label);
+  const bad=list.filter(r=>r.violation>0);
+  if(bad.length){
+   const blocked=bad.some(r=>r.blocking);
+   html+='<p'+(blocked?' class="warning"':'')+'>'+name+(max?'超限 ':'不足 ')+bad.length+' 人　'+esc(bad.map(r=>r.teacher+'（'+r.actual+' 天）').join('、'))+'。'+(blocked?'请调整后再启用。':'该时段尚未排齐，可继续补排。')+'</p>';
+  }
+  const rows=list.map(r=>row(esc(r.teacher),r.actual+' 天',r.violation?'<span class="pill '+(r.blocking?'c4':'c2')+'">'+(max?'超 ':'少 ')+r.violation+' 天</span>':'达标',r.dates.length?'第 '+esc(r.dates.join('、'))+' 天':'无'));
+  html+='<details><summary>'+name+(max?'上限 ':'下限 ')+days+' 天 · 达标 '+(list.length-bad.length)+' / '+list.length+' 人 · 查看教师及日期</summary>'+table('教师 实排 差额 有课日期',rows)+'</details>';
+ }
+ return html+'</div>';
+}
 function teacherRestSummary(tables){
  const staff=E.teacherRest(tables);
  if(!staff.length)return '';
@@ -262,27 +392,26 @@ function teacherMiddaySummary(tables){
  const staff=E.teacherMidday(tables);
  if(!staff.length)return '';
  const limit=E.middayLimits;
- const hard=r=>r.afternoon>limit.afternoon,paired=r=>r.both>limit.both,combined=r=>r.total>limit.total;
+ const pm=E.combineLimits(tables).find(r=>r.key==='下午1'&&r.type==='max')?.days??Infinity;
+ const hard=r=>r.afternoon>pm,paired=r=>r.both>limit.both,combined=r=>r.total>limit.total;
  const priority=r=>4*hard(r)+paired(r)+combined(r);
  staff.sort((a,b)=>priority(b)-priority(a)||b.afternoon-a.afternoon||b.both-a.both||b.total-a.total||a.teacher.localeCompare(b.teacher,'zh'));
- const excess=staff.filter(hard);
  const range=tables.length===1?'本表':'联合校验 '+tables.length+' 张课表，同一教师跨表合计';
  const amount=(n,limit,unit,color)=>n<=limit?n+' '+unit:
   '<span class="pill '+color+'">'+n+' '+unit+'（超 '+(n-limit)+' '+unit+'）</span>';
- const rows=staff.map(r=>row(esc(r.teacher),r.morning+' 节',amount(r.afternoon,limit.afternoon,'天','c4'),amount(r.both,limit.both,'天','c2'),amount(r.total,limit.total,'节','c2')));
+ const rows=staff.map(r=>row(esc(r.teacher),r.morning+' 节',amount(r.afternoon,pm,'天','c4'),amount(r.both,limit.both,'天','c2'),amount(r.total,limit.total,'节','c2')));
  const dates=days=>days.length?'第 '+days.join('、')+' 天':'无';
  const list=staff.map(r=>r.teacher+'　上4 '+dates(r.morningDays)+'　下1 '+dates(r.afternoonDays)+'　同日 '+dates(r.bothDays));
  return '<div class="card"><b>教师上4与下1 · '+range+'</b>'+
   '<p>按 12 天大周统计。上4指上午第四节，下1指下午第一节。同日两节都有课时，计 1 天、合计 2 节。</p>'+
-  '<div>硬性上限　下1最多 '+limit.afternoon+' 天。'+(excess.length?'':'已排正课均符合上限。')+'</div>'+
-  (excess.length?'<p class="warning">下1超限 '+excess.length+' 人　'+esc(excess.map(r=>r.teacher+'（'+r.afternoon+' 天）').join('、'))+'。请调整后再启用。</p>':'')+
   '<div>排课偏好　上4与下1同日尽量不超过 '+limit.both+' 天，两节合计尽量不超过 '+limit.total+' 节。</div>'+
   '<p>同日超过 '+limit.both+' 天的教师有 '+staff.filter(paired).length+' 人，合计超过 '+limit.total+' 节的有 '+staff.filter(combined).length+' 人。超出偏好不计入硬性冲突。</p>'+
   '<details><summary>查看每位教师的节数、天数与超出情况</summary>'+table('教师 上4 下1 同日 合计',rows)+'</details>'+
   '<details><summary>核对上4、下1和同日的日期</summary><pre>'+esc(list.join('\n'))+'</pre></details></div>';
 }
-function teacherRegularSummary(tables){
- return teacherRestSummary(tables)+teacherMiddaySummary(tables);
+function teacherRegularSummary(tables,scope=''){
+ const regular=!scope||scope==='正课';
+ return teacherLimitSummary(tables,scope)+(regular?teacherRestSummary(tables)+teacherMiddaySummary(tables):'');
 }
 function arrangementSummary(t,scope=''){
  const {classes,cells}=Books.index(t);
@@ -358,7 +487,7 @@ function arrangementSummary(t,scope=''){
    details+='<details><summary>查看晚自习未配对明细（偶数节计划优先）</summary><p>单节可能受奇数课时、锁定或禁排等限制，不计作硬性冲突。</p><pre>'+esc(list.join('\n'))+'</pre></details>';
   }
  }
- const regular=!scope||scope==='正课'?teacherRegularSummary([t]):'';
+ const regular=teacherRegularSummary([t],scope);
  return regular+(lines.length?'<div class="card"><b>早读、正课与连排核对</b>'+lines.map(s=>'<div>'+esc(s)+'</div>').join('')+details+'</div>':'');
 }
 function statsView(){
@@ -414,14 +543,18 @@ function rulesView(){
   const hit=task&&fixedState.items.find(y=>y.id===item&&y.d===d&&y.k===x.k);
   const set=fixed?hit?.lock:draft.has(d+'@'+x.time);
   const candidate=task&&{q:task,d,k:x.k};
-  const why=task&&(fixedState.check(candidate,hit?new Set([hit]):undefined)||!hit&&fixedState.rest?.conflict([],[candidate]));
+  const why=task&&(fixedState.check(candidate,hit?new Set([hit]):undefined)||!hit&&(fixedState.rest?.conflict([],[candidate])||fixedState.limits?.conflict([],[candidate])));
   return `<td><button class="mark ${why?'gray':set?'marked':''}" title="${esc(why||x.time)}" data-slot="${d},${x.k}">${set?fixed?'固定':'禁排':hit?'已排':why?'不可排':'＋'}</button></td>`;
  }).join('')+'</tr>').join('');
  const summary=(p.rules||[]).map((r,i)=>row(titles[r.by],esc(r.by==='id'?labelFor(r.target):r.by==='c'?classLabel(r.target):r.target),r.slots.length+' 个时段',btn('查看',`inspectRule(${i})`,'link')));
+ const levels=limitSlots(p);
+ for(const {key,type,days} of E.periodLimits(p)){
+  const label=levels.get(key)?.label||periodLimitName(key);
+  summary.push(row(type==='max'?'节次上限':'节次下限',esc(label),'每位教师每个循环'+(type==='max'?'最多 ':'至少 ')+days+' 天',btn('修改','periodLimitPanel()','link')));
+ }
  if(p.days.length===12){
   const stats=btn('查看统计','go(5)','link'),limit=E.middayLimits;
   summary.push(row('正课调休','全体正课教师','每 12 天至少空出一个教学日上午或下午',stats),
-   row('下午第一节','全体正课教师','硬性上限 · 每 12 天最多排 '+limit.afternoon+' 天',stats),
    row('上午第四节与下午第一节','全体正课教师','排课偏好 · 每 12 天同日尽量不超过 '+limit.both+' 天，合计尽量不超过 '+limit.total+' 节',stats));
  }
  if(p.readingDays?.length)summary.push(row('早读日期','全部班级','第 '+p.readingDays.map(d=>d+1).join('、')+' 天',btn('查看','readingPanel()','link')));
@@ -566,7 +699,7 @@ function segments(){
  const parts=new Map(Books.index(p).slots.flat().map(s=>[s.time,s.part]));
  show('时段分类',`<p>用于统计、按时段排课和导出。请按实际作息选择。</p><div class="fields">${times.map((t,i)=>`<label>${t}<select id="part${i}">${options(['早读','上午','下午','晚上'],parts.get(t))}</select></label>`).join('')}</div>`,()=>{
  const next={...p,customSegments:true,segments:Object.fromEntries(times.map((t,i)=>[t,val('part'+i)]))};
- Books.index(next);
+ checkLimitSlots(next);Books.index(next);
  const prior=audit(p).errors,added=audit(next).errors.filter(msg=>!prior.includes(msg));
  if(added.length)throw Error(added.join('\n'));change(next);
  });

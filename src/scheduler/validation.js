@@ -25,7 +25,7 @@ function validateWorkspace(db, E) {
       optional(room,['subjects','ban'])&&typeof room.on==='boolean','场地设置无效');
   }
   function table(p,backup=false){
-    fields(p,'name id grade type days tasks plan use enabled mutex rules segments labels subjects teachers classes backup platform autoRules slotNames customSegments readingDays');
+    fields(p,'name id grade type days tasks plan use enabled mutex rules segments labels subjects teachers classes backup platform autoRules slotNames customSegments readingDays periodLimits');
     ensure(flags(p,['customSegments']));
     if(p.slotNames!==undefined){
       ensure(obj(p.slotNames)&&Object.entries(p.slotNames).every(([k,v])=>/^(早读|上午|下午|晚上)([1-9]|[1-3]\d|4[0-8])$/.test(k)&&str(v,24)&&v.trim()===v&&v.length>0&&!/[\r\n\t]/.test(v)),'节次名称无效');
@@ -60,6 +60,21 @@ function validateWorkspace(db, E) {
     }
     if(p.segments!==undefined)ensure(obj(p.segments)&&Object.entries(p.segments).every(([t,v])=>E.valid(t)&&['早读','上午','下午','晚上'].includes(v)));
     if(p.slotNames)E.slotInfo(p);
+    if(p.periodLimits!==undefined){
+      ensure(list(p.periodLimits,384),'节次限制格式无效');
+      const available=new Map(),bounds=new Map();
+      for(const {key} of E.slotInfo(p).flat())available.set(key,(available.get(key)||0)+1);
+      for(const r of p.periodLimits){
+        fields(r,'key type days');
+        ensure(available.has(r.key)&&['min','max'].includes(r.type)&&number(r.days,r.type==='max'?0:1,p.days.length),'节次限制或天数无效');
+        ensure(r.type!=='min'||r.days<=available.get(r.key),'节次下限超过作息中该节次的可用天数');
+        if(!bounds.has(r.key))bounds.set(r.key,{});
+        const pair=bounds.get(r.key);
+        ensure(pair[r.type]===undefined,'同一节次的同方向限制重复');
+        pair[r.type]=r.days;
+        ensure(!(pair.min>pair.max),'节次下限不能大于上限');
+      }
+    }
     if(p.teachers!==undefined)ensure(obj(p.teachers)&&Object.entries(p.teachers).every(([k,v])=>str(k)&&str(v)&&!['__proto__','constructor','prototype'].includes(k)));
     for(const k of ['classes','subjects','labels'])if(p[k]!==undefined)ensure(strings(p[k],5000));
     for(const pair of p.mutex)ensure(strings(pair,2)&&pair.length===2);

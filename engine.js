@@ -97,6 +97,42 @@ function engine(){
   if(n===2)return [1-d];
   return [(d+n-1)%n,(d+1)%n];
  }
+ // Count attendance once per teacher and date. A combined class uses
+ // one period, and only disjoint groups can form a two-class evening.
+ function teacherEvenings(tables){
+  const staff=new Map();
+  for(const p of tables){
+   const tasks=new Map(p.tasks.map(q=>[q.id,q]));
+   const slots=p.days.map((day,d)=>{
+    let n=0;
+    return day.map((_,k)=>period(p,d,k)==='晚上'?++n:0);
+   });
+   for(const x of p.plan){
+    const q=tasks.get(x.id);
+    if(!q?.t)continue;
+    for(let k=x.k;k<x.k+q.b;k++){
+     const slot=slots[x.d][k];
+     if(!slot)continue;
+     if(!staff.has(q.t))staff.set(q.t,{t:q.t,days:new Map(),classes:new Map(),total:0,full:0,over:0});
+     const teacher=staff.get(q.t);
+     teacher.total++;
+     if(!teacher.days.has(x.d))teacher.days.set(x.d,[]);
+     teacher.days.get(x.d).push({slot,c:q.c});
+     teacher.classes.set(q.c,(teacher.classes.get(q.c)||0)+1);
+    }
+   }
+  }
+  for(const teacher of staff.values()){
+   for(const row of teacher.days.values()){
+    teacher.over+=Math.max(0,row.length-4);
+    if(row.length!==4)continue;
+    row.sort((a,b)=>a.slot-b.slot);
+    if(row.every((x,j)=>x.slot===j+1)&&row[0].c===row[1].c&&row[2].c===row[3].c&&
+       !split(row[0].c).some(c=>split(row[2].c).includes(c)))teacher.full++;
+   }
+  }
+  return [...staff.values()];
+ }
  function eveningRepeats(p){
   const n=p.days.length,byClass=new Map(),tasks=new Map(p.tasks.map(q=>[q.id,q]));
   if(n<2)return [];
@@ -667,6 +703,6 @@ function engine(){
    return other;
   };
  }
- return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,classBanIssues,matches,restricted,swapper,boardStatus,fixActivities,coreSubject,dailyCoverage,nightOwner,nightRuns,eveningReport,eveningIssues,nightNeighbors,eveningRepeats};
+ return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,classBanIssues,matches,restricted,swapper,boardStatus,fixActivities,coreSubject,dailyCoverage,nightOwner,nightRuns,eveningReport,eveningIssues,nightNeighbors,eveningRepeats,teacherEvenings};
 }
 if(typeof module!=='undefined'){const core=engine();module.exports={...core,solve:require('./solver')(core)}}

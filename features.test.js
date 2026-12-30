@@ -302,7 +302,8 @@ test('固定课支持自定义活动、多班多节、班主任、禁止覆盖�
 test('离线包初始化、双浮窗及页面切换',()=>{
 const fs=require('node:fs'),vm=require('node:vm');
 const ui={main:{},topbar:{},modal:{showModal(){},querySelector(){return {}}},board:{scrollTo(){}},floaters:{},notice:{}};
-const context=vm.createContext({setImmediate,clearImmediate,document:{createElement(){return {}},getElementById:id=>ui[id],addEventListener(){}},localStorage:{getItem(){},setItem(){}},console,structuredClone,TextDecoder,TextEncoder,Blob,URL,setTimeout,clearTimeout,setInterval,clearInterval,queueMicrotask,crypto,atob,btoa});
+const keydown=[];
+const context=vm.createContext({setImmediate,clearImmediate,document:{createElement(){return {}},getElementById:id=>ui[id],addEventListener(type,fn){if(type==='keydown')keydown.push(fn)}},localStorage:{getItem(){},setItem(){}},console,structuredClone,TextDecoder,TextEncoder,Blob,URL,setTimeout,clearTimeout,setInterval,clearInterval,queueMicrotask,crypto,atob,btoa});
 context.self=context;context.window=context;
 const run=code=>vm.runInContext(code,context,{displayErrors:false});
 for(const [,code] of fs.readFileSync('排课工作台.html','utf8').matchAll(/<script>([\s\S]*?)<\/script>/g))run(code);
@@ -336,6 +337,11 @@ assert.match(pairReview,/没有同班同科连续两晚/);
 const wrapped=run(`arrangementSummary({days:[['19:00-19:45'],['19:00-19:45'],['19:00-19:45']],
  tasks:[{id:'a',s:'<数学>',c:'09',b:1,t:'甲',n:2}],plan:[{id:'a',d:2,k:0},{id:'a',d:0,k:0}]},'晚自习')`);
 assert.match(wrapped,/09班 · &lt;数学&gt;.*第 3 天和第 1 天（跨循环）/);
+const teachers=run(`arrangementSummary({days:[['08:00-08:45','18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']],
+ tasks:[{id:'a',s:'语文',c:'01',b:1,t:'<甲>',n:3},{id:'b',s:'语文',c:'02',b:2,t:'<甲>',n:2}],
+ plan:[0,1,2,3].map(k=>({d:0,k,id:k<3?'a':'b'}))},'晚自习')`);
+assert.match(teachers,/教师晚自习共 1 人晚，其中 1 人晚带两个班各两节/);
+assert.match(teachers,/&lt;甲&gt;　共 4 节，分 1 晚，其中 1 晚带两个班各两节。第 1 天 4 节/);
 const tooMany=run(`arrangementSummary({days:[['18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']],
  tasks:[{id:'a',s:'数学',c:'06',b:1,t:'<甲>',n:4}],plan:[0,1,2,3].map(k=>({id:'a',d:0,k}))},'晚自习')`);
 assert.match(tooMany,/晚自习超限.*06班 · 第 1 天 · 教师 &lt;甲&gt; 共 4 节/);
@@ -377,12 +383,29 @@ ui.lockOp.value='解除锁定';
 run("p.plan.forEach(x=>x.lock=true);go(1);lockLine('row',p.plan[0].d,p.plan[0].k)");
 form.onsubmit({preventDefault(){}});
 assert.ok(run('!modified.plan[0].lock&&modified.plan.some(x=>x.lock)&&modified.plan.every((x,i)=>x.lock===!gridData.cells[p.plan[0].d][p.plan[0].k].some(y=>y.i===i))'));
-run('change=oldChange;p.plan.forEach(x=>x.lock=false);go(1);cell(0)');
+run('change=oldChange;p.plan.forEach(x=>x.lock=false);go(1)');
+context.innerWidth=1200;
+const over=(i,clientX)=>({clientX,target:{closest:()=>({dataset:{i:String(i)}})}});
+ui.board.onmouseover(over(0,601));
+assert.equal(ui.floaters.className,'left');assert.match(ui.floaters.innerHTML,/悬停预览/);
+ui.board.onmousemove(over(0,599));
+assert.equal(ui.floaters.className,'right');
+for(const fn of keydown)fn({key:'F'});
+ui.board.onmousemove(over(0,550));
+assert.equal(ui.floaters.className,'left');
+ui.board.onmouseleave();assert.equal(ui.floaters.innerHTML,'');
+ui.board.onclick(over(0,5));
+assert.equal(ui.floaters.className,'right');
 assert.match(ui.main.innerHTML,/data-color="red"/);assert.match(ui.floaters.innerHTML,/已固定/);
 const i=run('p.plan.findIndex(x=>gridData.tasks.get(x.id).t!==chosen.t)');
-ui.board.onmouseover({target:{closest:()=>({dataset:{i}})}});
+ui.board.onmouseover(over(i,1199));
+assert.equal(ui.floaters.className,'left');
 assert.match(ui.floaters.innerHTML,/悬停预览/);assert.match(ui.floaters.innerHTML,/已固定/);
+context.document.documentElement={clientWidth:640};
+ui.board.onmousemove(over(i,319));assert.equal(ui.floaters.className,'right');
+ui.board.onmouseover(over(i,321));assert.equal(ui.floaters.className,'left');
 ui.board.onmouseleave();assert.doesNotMatch(ui.floaters.innerHTML,/悬停预览/);
+assert.match(ui.floaters.innerHTML,/已固定/);
 run("const originalRules=p.rules;p.rules=[{by:'grade',target:p.grade,slots:['0@'+p.days[0][0]]}];go(1)");
 assert.match(ui.main.innerHTML,/data-color="gray"[^>]*年级禁排/);
 assert.match(ui.main.innerHTML,/禁排或冲突/);assert.doesNotMatch(ui.main.innerHTML,/class="green"/);

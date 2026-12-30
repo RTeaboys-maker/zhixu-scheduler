@@ -25,6 +25,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
   }
  }
  const night=j=>j.ids.length&&j.ids.every(i=>slots[i].part==='晚上');
+ const eveningSlots=index.map(day=>day.filter(i=>slots[i].part==='晚上'));
  const neighbors=table.days.map((_,d)=>nightNeighbors(d,table.days.length));
  const adjacent=i=>[buddy[i],i-1,i+1].filter((k,h,a)=>a.indexOf(k)===h&&slots[k]?.d===slots[i].d&&slots[k].part==='晚上');
  const dict=new Map(tasks.map(q=>[q.id,q]));
@@ -59,6 +60,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
  const hours=new Map(),teacherKey=q=>JSON.stringify([q.c,nightOwner(q)]);
  if(nightOnly)for(const q of tasks)hours.set(teacherKey(q),(hours.get(teacherKey(q))||0)+q.n);
  const priority=q=>nightOnly&&q.t&&hours.get(teacherKey(q))%2===0;
+ const finalists=[];
  let first,winner;
  for(let attempt=1;attempt<=42&&Date.now()<deadline;attempt++){
   if(winner&&(Date.now()>=optEnd||attempt>winner.attempt+10))break;
@@ -66,13 +68,16 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
   if(!result)continue;
   if(!nightOnly)return result;
   result.rank=nightRank({...table,plan:result.plan});
+  const place=finalists.findIndex(x=>betterNight(result.rank,x.rank));
+  finalists.splice(place<0?finalists.length:place,0,result);
+  if(finalists.length>4)finalists.pop();
   if(!winner||betterNight(result.rank,winner.rank)){
    result.firstAt=winner?.firstAt??result.firstAt;
    winner=result;
    if(result.rank.every(v=>v===0))break;
   }
  }
- return winner;
+ if(winner)return {...winner,alternatives:finalists.slice(1).map(x=>x.plan)};
  function build(attempt){
   const occupied=new Map(),daily=new Map(),entries=[],movable=new Map();
   function resource(key){
@@ -89,7 +94,20 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
   const classSet=q=>resource('c'+q.c);
   const staffSet=q=>q.t&&resource('t'+q.t);
   const occupants=shared?slots.map(()=>new Set()):null;
-  const limits=new Map(),counters=new Map(),calendar=new Map();
+  const limits=new Map(),counters=new Map(),calendar=new Map(),nightStaff=new Map();
+  // Only count evening assignments. Lessons earlier in the day do not
+  // make a teacher available for an extra visit in the evening.
+  for(const q of tasks)if(q.t&&!nightStaff.has(q.t))nightStaff.set(q.t,new Int32Array(table.days.length));
+  function attendanceBonus(q,i,n){
+   if(!q.t)return 0;
+   const d=slots[i].d,load=nightStaff.get(q.t)[d];
+   if(!load||load+n>4)return 0;
+   if(n===2&&load===2){
+    const row=eveningSlots[d],other=i===row[0]?2:i===row[2]?0:-1;
+    if(other>=0&&staffSet(q).has(row[other])&&staffSet(q).has(row[other+1]))return 0.45;
+   }
+   return 0.25;
+  }
   // Subject spacing is independent of who teaches each of its tasks.
   for(const q of tasks)if(q.nightSubject){
    const key=JSON.stringify([q.c,'间隔',q.nightSubject]);
@@ -125,6 +143,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
   function account(q,i,step){
    const d=slots[i].d;
    if(slots[i].part==='晚上'){
+    if(q.t)nightStaff.get(q.t)[d]+=step;
     for(const counts of limits.get(q))counts[d]+=step;
     if(calendar.has(q))calendar.get(q)[d]+=step;
    }
@@ -146,9 +165,9 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
   }
   for(const x of table.plan)if(x.lock)place(dict.get(x.id),index[x.d][x.k],null,true);
   const samePart=(i,k)=>slots[k]&&slots[i].d===slots[k].d&&slots[i].part===slots[k].part;
-  const penalty=(q,i)=>{
+  const penalty=(q,i,n=1)=>{
    const d=slots[i].d;
-   if(slots[i].part==='晚上')return 30*repeat(q,d);
+   if(slots[i].part==='晚上')return 40*(repeat(q,d)-attendanceBonus(q,i,n));
    const repeats=regular(i)?subjectLoad(q)[d]:0;
    return (repeats&&distribution.get(q)!==q?10000:0)+18*repeats+(q.t?2*load(q.t)[d]:0)-(original.get(q).has(i)?2:0);
   };
@@ -165,7 +184,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
    for(let z=0;z<n;z++){
     if(group.some(j=>j.left<2))return false;
     const opts=group[0].ids.filter(i=>samePart(i,i+1)&&(slots[i].part!=='晚上'||group.every(j=>roomFor(j.q,slots[i].d,2)))&&group.every(j=>free(j,i)&&free(j,i+1)));
-    const i=best(opts,x=>group.reduce((v,j)=>v+penalty(j.q,x),0)+(slots[x].part==='晚上'&&!starts.has(x)?8:0));
+    const i=best(opts,x=>group.reduce((v,j)=>v+penalty(j.q,x,2),0)+(slots[x].part==='晚上'&&!starts.has(x)?8:0));
     if(i===undefined)return false;
     for(const j of group){reserve(j,i);reserve(j,i+1)}
    }
@@ -282,6 +301,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
      const freeDays=new Set(options.filter(x=>!x.cost).map(x=>x.d));
      for(const opt of options)opt.cost+=neighbors[opt.d].filter(d=>freeDays.has(d)).length*0.1;
     }
+    for(const opt of options)opt.cost-=attendanceBonus(a.q,b?Math.min(opt.i,opt.k):opt.i,b?2:1);
     options.sort((x,y)=>x.cost-y.cost);
     for(const {i,k,d} of options){
      selected.left--;taken.add(i);if(b)taken.add(k);

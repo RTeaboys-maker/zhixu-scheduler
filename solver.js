@@ -1,5 +1,5 @@
 'use strict';
-function makeSolver({prepare:buildState,period,scoped,category,periods,allocation,readingReport,classBanIssues,coreSubject,nightOwner,nightRuns,eveningReport,nightNeighbors,eveningRepeats},matchClasses){
+function makeSolver({prepare:buildState,period,scoped,category,periods,allocation,readingReport,classBanIssues,coreSubject,nightOwner,nightRuns,eveningReport,nightNeighbors,eveningRepeats,teacherEvenings},matchClasses){
  // Keep old workspaces readable, but apply the nightly limit to every
  // automatic path, including repairs, individual moves and final checks.
  const prepare=(tables,rooms,use)=>buildState(tables,rooms,use,true);
@@ -9,14 +9,28 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
  }
  // Compare complete schedules lexicographically. Spacing cannot buy a
  // better result at the expense of a pair, even on very large timetables.
- function nightRank(table,score=[0,0,0,0,0]){
-  score[2]+=eveningRepeats(table).length;
-  for(const g of eveningReport(table)){
-   const lost=Math.max(0,Math.floor(g.n/2)-g.pairs);
-   score[0]+=lost;
-   if(g.even)score[1]+=lost;
-   score[3]+=g.pairs-g.aligned;
-   score[4]+=g.pairs-g.same;
+ function nightRank(input){
+  const tables=Array.isArray(input)?input:[input];
+  const score=[0,0,0,0,0,0,0,0];
+  for(const table of tables){
+   score[2]+=eveningRepeats(table).length;
+   for(const g of eveningReport(table)){
+    const lost=Math.max(0,Math.floor(g.n/2)-g.pairs);
+    score[0]+=lost;
+    if(g.even)score[1]+=lost;
+    score[6]+=g.pairs-g.aligned;
+    score[7]+=g.pairs-g.same;
+   }
+  }
+  // A teacher needs at least one evening per four periods, and one
+  // per two periods of the largest class. Neither bound is a quota.
+  for(const {classes,total,days,full,over} of teacherEvenings(tables)){
+   const largest=Math.max(...classes.values());
+   const minimum=Math.max(Math.ceil(total/4),Math.ceil(largest/2));
+   const possible=Math.min(Math.floor(total/4),Math.floor((total-largest)/2));
+   score[3]+=over;
+   score[4]+=Math.max(0,days.size-minimum);
+   score[5]+=possible-full;
   }
   return score;
  }
@@ -34,11 +48,26 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
   const total=state.items.reduce((n,x)=>n+x.q.b,0);
   const fixedDays=new Map();
   const fixedEvenings=new Map();
+  const visits=new Map();
+  function countNight(q,d,step){
+   if(!q.t)return;
+   if(!visits.has(q.t))visits.set(q.t,new Int32Array(state.used.length));
+   visits.get(q.t)[d]+=step;
+  }
+  // Never open an extra night just to complete four periods elsewhere.
+  // Use the real timetable for the final two-class check in nightRank.
+  const burden=n=>n===0?0:n===4?9:10+100*Math.max(0,n-4);
+  function saving(t,d,e){
+   if(!t)return 0;
+   const counts=visits.get(t),a=counts[d],b=counts[e];
+   return burden(a)+burden(b)-burden(a-2)-burden(b+2);
+  }
   const even=tables.map((t,i)=>new Set(bands[i].some(day=>day.includes('晚上'))?
    eveningReport(t).filter(g=>g.even).map(g=>JSON.stringify([g.c,g.t])):[]));
   for(const q of state.tasks)q.core=coreSubject(q.s);
   for(const x of state.items){
    const {q}=x,p=tables[q.i];
+   for(let k=x.k;k<x.k+q.b;k++)if(bands[q.i][x.d][k]==='晚上')countNight(q,x.d,1);
    if(sizes[q.i]>1500)continue;
    if(q.groups.length!==1||q.b!==1){
     for(let k=x.k;k<x.k+q.b;k++)if(bands[q.i][x.d][k]==='晚上')for(const c of q.groups){
@@ -131,8 +160,14 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
      return cost;
     }
     const scores=keys.map((_,d)=>score(d));
-    const unplace=x=>{const list=state.used[x.d];list.splice(list.indexOf(x),1)};
-    const move=(x,d,k)=>{x.d=d;x.k=k;state.put(x)};
+    const unplace=x=>{
+     const list=state.used[x.d];list.splice(list.indexOf(x),1);
+     if(night)countNight(x.q,x.d,-1);
+    };
+    const move=(x,d,k)=>{
+     x.d=d;x.k=k;state.put(x);
+     if(night)countNight(x.q,d,1);
+    };
     function swap(a,b,c,cover=false){
      const {d,k}=a,{d:e,k:h}=b,x=rows[d][k],y=rows[e][h];
      if(!x||protectedItems.has(x)||protectedItems.has(y)||identity(x)===identity(y))return false;
@@ -215,6 +250,8 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
     function exchange(a,b){
      const d=a.d,e=b.d;
      if(d===e||a.ks.length!==b.ks.length)return false;
+     const benefit=a.ks.length===2&&a.t!==b.t?saving(a.t,d,e)+saving(b.t,e,d):0;
+     if(!a.repeat&&benefit<=0)return false;
      const left=a.ks.map(k=>rows[d][k]),right=b.ks.map(k=>rows[e][k]);
      const before=overlap(d)+overlap(e,d);
      function assign(xs,ys){
@@ -223,7 +260,8 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
       calendar[d]=subjects(d);calendar[e]=subjects(e);
      }
      assign(right,left);
-     if(overlap(d)+overlap(e,d)<before&&Number.isFinite(score(d)+score(e))){
+     const after=overlap(d)+overlap(e,d);
+     if((after<before||after===before&&benefit>0)&&Number.isFinite(score(d)+score(e))){
       const skip=new Set([...left,...right]);
       const fits=(xs,to)=>xs.every((x,j)=>!x||!state.check({q:x.q,d:to.d,k:to.ks[j]},skip));
       if(fits(left,b)&&fits(right,a)){
@@ -242,9 +280,10 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
       const row=rows[d];
       nightRuns(ks,row,(x,y)=>{
        if(protectedItems.has(x)||protectedItems.has(y))return;
-       const unit={d,ks:y?[x.k,y.k]:[x.k]};
+       const repeat=near[d].some(e=>calendar[e].has(x.q.nightSubject)||y&&calendar[e].has(y.q.nightSubject));
+       const unit={d,ks:y?[x.k,y.k]:[x.k],t:x.q.t,repeat};
        targets.push(unit);
-       if(near[d].some(e=>calendar[e].has(x.q.nightSubject)||y&&calendar[e].has(y.q.nightSubject)))sources.push(unit);
+       if(repeat||y&&unit.t&&visits.get(unit.t)[d]!==4)sources.push(unit);
       });
       for(const k of ks)if(!row[k]){
        targets.push({d,ks:[k]});
@@ -252,7 +291,8 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
       }
      });
      if(!sources.length)break;
-     report('优化晚自习学科间隔',total,rows[sources[0].d][sources[0].ks[0]].q,{feasible:true});
+     sources.sort((a,b)=>Number(b.repeat)-Number(a.repeat));
+     report(sources[0].repeat?'优化晚自习学科间隔':'集中教师晚自习',total,rows[sources[0].d][sources[0].ks[0]].q,{feasible:true});
      if(!sources.some(a=>Date.now()<end&&targets.some(b=>exchange(a,b))))break;
     }
    }
@@ -522,8 +562,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
     if(!changed)return;
    }
   }
-  function finish(result){
-   if(!result.best)return result;
+  function polish(result){
    const improved=Date.now()<optEnd&&compact(result.best,rooms,use,optEnd,report);
    if(improved){
     // Recheck hard synchronized and consecutive-period requirements using
@@ -537,6 +576,24 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
        (!nightOnly||!betterNight(nightRank(result.best[0]),nightRank(improved.output[0])))){
      result.best=improved.output;
      result.changes=(result.changes||0)+improved.changes;
+    }
+   }
+   return result;
+  }
+  function finish(result,alternatives=[]){
+   if(!result.best)return result;
+   polish(result);
+   // A raw candidate with more adjacent nights can sometimes fix all of
+   // them by exchanging intact pairs. Compare again after those exchanges.
+   if(alternatives.length){
+    let rank=nightRank(result.best);
+    for(const plan of alternatives){
+     if(Date.now()>=optEnd||rank.every(v=>v===0))break;
+     const other=polish({best:[{...tables[0],plan}],changes:0});
+     const next=nightRank(other.best);
+     if(betterNight(next,rank)){
+      rank=next;result.best=other.best;result.changes=other.changes;
+     }
     }
    }
    result.elapsed=Date.now()-start;
@@ -556,9 +613,10 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
    };
    const result=matchClasses({table:p,rooms,use,tasks,jobs,constraints,period,coreSubject,nightOwner,nightNeighbors,nightOnly,nightRank,betterNight,deadline:Date.now()+(end-Date.now())*0.7,optEnd,report,validate});
    if(result){
-    const {plan,firstAt,changes,attempt}=result;
-    if(existing&&!betterNight(result.rank,existing))return finish(repaired);
-    return finish({best:[{...p,plan}],errors:[],elapsed:Date.now()-start,firstMs:firstAt-start,changes,attempt});
+    const {plan,firstAt,changes,attempt,alternatives=[]}=result;
+    if(existing&&!betterNight(result.rank,existing))return finish(repaired,[plan,...alternatives]);
+    if(existing)alternatives.push(repaired.best[0].plan);
+    return finish({best:[{...p,plan}],errors:[],elapsed:Date.now()-start,firstMs:firstAt-start,changes,attempt},alternatives);
    }
   }
   if(repaired)return finish(repaired);
@@ -571,8 +629,10 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
   function cost(x){
    let v=0;
    const core=x.q.core&&category(base[x.q.i],x.d,x.k)==='正课'?x.q.core:'';
+   const evening=includesNight(x);
+   let otherClassHours=0;
    const covered=new Set();
-   if(x.q.nightSubject&&includesNight(x)){
+   if(x.q.nightSubject&&evening){
     for(const d of nightNeighbors(x.d,base[x.q.i].days.length)){
      if(used[d].some(y=>y.q.i===x.q.i&&y.q.nightSubject===x.q.nightSubject&&
       y.q.groups.some(c=>x.q.groups.includes(c))&&includesNight(y)))v+=12;
@@ -590,7 +650,11 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
       v+=adjacent?(part==='晚上'?-95:-14):60;
      }else if(match&&['上午','下午'].includes(part)&&['上午','下午'].includes(other))v+=60;
     }
-    if(y.q.t===x.q.t)v+=2;
+    if(y.q.t===x.q.t){
+     if(evening&&x.q.t&&includesNight(y)){
+      if(!y.q.groups.some(c=>x.q.groups.includes(c)))otherClassHours+=y.q.b;
+     }else if(!evening)v+=2;
+    }
     if(y.q.groups.some(c=>x.q.groups.includes(c)))v++;
     for(const {groups} of byTask.get(x.q)||[]){
      if(groups.length===2){
@@ -598,6 +662,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
      }else if(groups[0].includes(y.q)&&Math.abs(x.k-y.k)===1&&period(base[x.q.i],x.d,x.k)===period(base[x.q.i],y.d,y.k))v-=25;
     }
    }
+   if(otherClassHours&&otherClassHours+x.q.b<=4)v-=otherClassHours===2?8:4;
    return v+covered.size*10000;
   }
   function dfs(sum){
@@ -621,7 +686,7 @@ function makeSolver({prepare:buildState,period,scoped,category,periods,allocatio
     if(trackNights||sum<score){
      const out=base.map(p=>({...p,plan:p.plan.slice()}));
      for(const {q,d,k} of stack)out[q.i].plan.push({id:q.id,d,k,lock:false});
-     const rank=trackNights?out.reduce((v,p)=>nightRank(p,v),undefined):[];
+     const rank=trackNights?nightRank(out):[];
      if((!bestRank||betterNight(rank,bestRank)||sum<score&&!betterNight(bestRank,rank))&&complete(out,rooms,use)){
       bestRank=rank;best=out;score=sum;firstMs??=Date.now()-start;
      }

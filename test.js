@@ -273,6 +273,61 @@ test('晚自习上限跨任务、班级组合和学科检查，白天课和其�
  p.tasks=[{...p.tasks[0],n:3,b:3}];
  assert.ok(!E.solve([p],[],false,1000).best);
 });
+test('晚自习已成对但分散两晚，单排和全排都尽量集中为同师前后各一班',()=>{
+ const p={name:'跨班集中',mutex:[],days:Array.from({length:3},()=>['08:00-08:45','18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']),
+  tasks:[{id:'day',c:'1',s:'数学',t:'甲',n:1,b:1,period:'正课'},
+   ...['1','2'].map(c=>({id:c,c,s:'数学',t:'甲',n:2,b:1,period:'晚自习'}))]};
+ for(const start of [1,3])for(const scope of ['晚自习','']){
+  p.plan=[{id:'day',d:1,k:0,lock:true},...[0,1].flatMap(i=>[
+   {id:'1',d:0,k:start+i,lock:true},{id:'2',d:1,k:4-start+i,lock:false}])];
+  const original=structuredClone(p);
+  assert.ok(E.eveningReport(p).every(g=>g.pairs===1));
+  const r=E.solve([p],[],false,1500,undefined,scope);
+  assert.ok(r.best,r.errors.join());assert.ok(E.audit(r.best,[],false).ok);
+  const [out]=r.best;
+  const night=out.plan.filter(x=>x.id!=='day').sort((a,b)=>a.k-b.k);
+  assert.deepEqual(night.map(x=>[x.d,x.k]),[[0,1],[0,2],[0,3],[0,4]]);
+  assert.deepEqual(night.map(x=>x.id),start===1?['1','1','2','2']:['2','2','1','1']);
+  assert.deepEqual(E.eveningIssues(out),[]);
+  for(const x of original.plan.filter(x=>x.lock))assert.deepEqual(out.plan.find(y=>y.id===x.id&&y.k===x.k),x);
+  assert.deepEqual(p,original);
+ }
+});
+test('晚自习同师跨班四节为软偏好，受禁排限制仍可分晚排齐双节',()=>{
+ const days=Array.from({length:2},()=>['18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']);
+ const p={name:'错开晚课',mutex:[],days,rules:[{by:'t',target:'甲',slots:['0@21:00-21:45']}],
+  tasks:['1','2'].map(c=>({id:c,c,s:'语文',t:'甲',n:2,b:1,period:'晚自习'})),
+  plan:[0,1].map(k=>({id:'1',d:0,k,lock:true}))};
+ const r=E.solve([p],[],false,1500);
+ assert.ok(r.best,r.errors.join());assert.ok(E.audit(r.best,[],false).ok);
+ const [out]=r.best;
+ assert.deepEqual(out.plan.filter(x=>x.id==='2').map(x=>x.d),[1,1]);
+ assert.ok(E.eveningReport(out).every(g=>g.pairs===1));
+ for(const x of p.plan)assert.deepEqual(out.plan.find(y=>y.id===x.id&&y.k===x.k),x);
+});
+test('晚自习同师跨班从四晚集中到两晚时，仍保持同班同科隔天和每晚两节上限',()=>{
+ const p={name:'集中与隔天',mutex:[],days:Array.from({length:4},()=>['18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']),
+  tasks:['1','2'].map(c=>({id:c,c,s:'物理',t:'甲',n:4,b:1,period:'晚自习'})),plan:[]};
+ for(const d of [0,2])for(const k of [0,1])p.plan.push({id:'1',d,k,lock:true},{id:'2',d:d+1,k:k+2});
+ assert.deepEqual(E.eveningRepeats(p),[]);
+ const r=E.solve([p],[],false,1500,undefined,'晚自习');
+ assert.ok(r.best,r.errors.join());assert.ok(E.audit(r.best,[],false).ok);
+ const [out]=r.best;
+ assert.deepEqual(E.eveningRepeats(out),[]);assert.deepEqual(E.eveningIssues(out),[]);
+ assert.ok(E.eveningReport(out).every(g=>g.aligned===2));
+ for(const d of [0,2])assert.deepEqual(out.plan.filter(x=>x.d===d).sort((a,b)=>a.k-b.k).map(x=>x.id),['1','1','2','2']);
+});
+test('晚自习按实际夜晚统计同师跨班，联合表、合班和普通四连不会重复计数',()=>{
+ const days=[['08:00-08:45','18:00-18:45','19:00-19:45','20:00-20:45','21:00-21:45']];
+ const first={days,tasks:[{id:'a',t:'甲',c:'1+2',b:2},{id:'b',t:'甲',c:'3',b:1}],plan:[{id:'a',d:0,k:1},{id:'b',d:0,k:0}]};
+ const second={days,tasks:[{id:'a',t:'甲',c:'3',b:2}],plan:[{id:'a',d:0,k:3}]};
+ const [v]=E.teacherEvenings([first,second]);
+ assert.equal(v.days.size,1);assert.equal(v.total,4);assert.equal(v.full,1);
+ for(const c of ['1+2','2','2+3']){
+  second.tasks[0].c=c;
+  assert.equal(E.teacherEvenings([first,second])[0].full,0);
+ }
+});
 test('晚自习同班同科换老师仍尽量隔天，已配对的旧表也优化相邻日和循环首尾',()=>{
  const p={name:'隔天',mutex:[],days:Array.from({length:4},()=>['08:00-08:45','18:00-18:45','19:00-19:45']),
   tasks:[{id:'day',s:'数学',t:'甲',c:'1',b:1,n:1,period:'正课'},

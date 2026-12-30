@@ -131,7 +131,7 @@ function grid(){
   cache.set(key,result);return result;
  };
  let html=`<div class="row"><div class="tabs">${tabs}</div>${view===4?'':`<select data-change="who">${options(list,who)}</select>`}<span class="grow"></span>${readonly?'':chosen?btn('取消选中','go(1)')+btn(p.plan[picked].lock?'解锁':'锁定','toggle()')+btn('撤回','withdraw()'):btn('添加固定课','fixedPanel()')+btn('手工预排','go(2)')+btn('清空未锁定','clearFree()')+btn('还原上一步','undo()')}</div>`;
- html+=`<div class="legend row"><span class="red">选中</span><span class="blue">可直接调换</span><span class="gray">禁排或冲突</span><span class="yellow">该教师其他课</span><span>未标记</span><small>点击行列标题批量锁定或解锁。悬停看教师课表，点蓝格调课。按 Esc 取消，F 切换浮窗位置。</small></div>`;
+ html+=`<div class="legend row"><span class="red">选中</span><span class="blue">可直接调换</span><span class="gray">禁排或冲突</span><span class="yellow">该教师其他课</span><span>未标记</span><small>点击行列标题批量锁定或解锁。悬停时教师课表显示在鼠标另一侧，按 F 临时换边。点蓝格调课，按 Esc 取消。</small></div>`;
  if(view!==4&&!who||!a.classes.length)return html+'<div class="card">暂无数据，请先在任教计划中设置。</div>';
  const button=(x,d,k,c='')=>{
   const [color,why]=paint(x,d,k,c),q=x?.q;
@@ -183,7 +183,17 @@ function mini(t,pin){
 function attachBoard(){
  const el=$('board');if(!el)return;
  const layer=$('floaters'),pin=mini(chosen?.t,true);
- let prev;
+ let prev,autoSide;
+ function position(e){
+  if(!Number.isFinite(e.clientX))return;
+  const width=document.documentElement?.clientWidth||window.innerWidth;
+  if(!width)return;
+  const side=e.clientX<width/2?'right':'left';
+  // Keep an F-key override until the pointer crosses the midpoint or changes teachers.
+  if(side===autoSide)return;
+  autoSide=side;
+  if(focusSide!==side)layer.className=focusSide=side;
+ }
  function display(t){
   if(t===prev&&prev!==undefined)return;
   prev=t;layer.innerHTML=pin+(t!==chosen?.t?mini(t,false):'');
@@ -193,15 +203,20 @@ function attachBoard(){
  el.onmouseover=e=>{
   const node=e.target.closest('.period');
   const x=node&&p.plan[+node.dataset.i];
-  display(x?gridData.tasks.get(x.id)?.t:'');
+  const teacher=x?gridData.tasks.get(x.id)?.t:'';
+  if(teacher!==prev)autoSide=undefined;
+  if(pin||teacher)position(e);
+  display(teacher);
  };
- el.onmouseleave=()=>display('');
+ el.onmousemove=e=>{if(pin||prev)position(e)};
+ el.onmouseleave=()=>{autoSide=undefined;display('')};
  el.onclick=e=>{
   const node=e.target.closest('.period');if(!node)return;
   const {i,d,k,color}=node.dataset;
   if(readonly)return;
   if(!chosen&&i==='-1'&&color==='gray'){toast(node.title);return}
   if(chosen&&color!=='blue'&&color!=='red'){toast(node.title||'该位置不可排课');return}
+  if(!chosen&&i!=='-1'&&e.detail!==0)position(e);
   cell(+i,+d,+k);
  };
 }
@@ -272,6 +287,15 @@ function arrangementSummary(t,scope=''){
    details+='<details open class="warning"><summary>晚自习超限 · 同班同师或同科每晚最多 2 节</summary><p>可单排晚自习重新调整。若超限课程已锁定，请先核对锁定位置。</p><pre>'+esc(problems.join('\n'))+'</pre></details>';
   }
   lines.push('晚自习同班同师连排 '+pairs+' 对，另有 '+singles+' 节未配对。无教师活动按同名配对，合班分班计。');
+  const staff=E.teacherEvenings([t]);
+  if(staff.length){
+   const nights=staff.reduce((n,r)=>n+r.days.size,0);
+   const visits=staff.sort((a,b)=>b.days.size-a.days.size||a.t.localeCompare(b.t,'zh')).map(r=>{
+    const days=[...r.days].sort(([a],[b])=>a-b).map(([d,row])=>'第 '+(d+1)+' 天 '+row.length+' 节');
+    return r.t+'　共 '+r.total+' 节，分 '+r.days.size+' 晚，其中 '+r.full+' 晚带两个班各两节。'+days.join('、');
+   });
+   details+='<details><summary>教师晚自习共 '+nights+' 人晚，其中 '+sum(staff,'full')+' 人晚带两个班各两节</summary><p>一位老师同一晚上课计 1 人晚。晚一、晚二在一个班，晚三、晚四在另一个班，计为带两个班各两节。</p><pre>'+esc(visits.join('\n'))+'</pre></details>';
+  }
   const repeats=E.eveningRepeats(t);
   if(!repeats.length)lines.push('已排晚自习中，没有同班同科连续两晚的安排。');
   else{

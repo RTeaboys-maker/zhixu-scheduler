@@ -244,6 +244,20 @@ function readingSummary(t){
  const off=t.days.map((_,d)=>d).filter(d=>!t.readingDays.includes(d)).map(d=>d+1);
  return '每班早读 '+t.readingDays.length+' 节，每个早读日一节'+(off.length?'，第 '+off.join('、')+' 天不排早读':'')+'。';
 }
+function teacherRestSummary(tables){
+ const staff=E.teacherRest(tables);
+ if(!staff.length)return '';
+ staff.sort((a,b)=>a.free.length-b.free.length||a.teacher.localeCompare(b.teacher,'zh'));
+ const missing=staff.filter(r=>!r.free.length).map(r=>r.teacher);
+ const passed=staff.length-missing.length;
+ const rate=missing.length?Math.min(99.9,Math.round(passed*1000/staff.length)/10):100;
+ const range=tables.length===1?'本表':'联合校验 '+tables.length+' 张课表，同一教师跨表合计';
+ const list=staff.map(({teacher,free})=>teacher+'　'+(free.length?free.length+' 个半天　'+free.join('、'):'未达标，暂无空半天'));
+ return '<div class="card"><b>教师正课调休 · 达标 '+passed+' / '+staff.length+' 人（'+rate+'%）</b>'+
+  '<p>'+range+'。按已排正课统计，每位教师每 12 天至少有一个教学日上午或下午没有正课。早读、晚自习和集体休息时段不计。</p>'+
+  (missing.length?'<p class="warning">未达标 '+missing.length+' 人　'+esc(missing.join('、'))+'。请核对锁定课和禁排，调整正课后再启用。</p>':'')+
+  '<details><summary>查看每位教师可调休的半天</summary><pre>'+esc(list.join('\n'))+'</pre></details></div>';
+}
 function arrangementSummary(t,scope=''){
  const {classes,cells}=Books.index(t);
  const readings=E.readingReport(t),lines=[];
@@ -318,7 +332,8 @@ function arrangementSummary(t,scope=''){
    details+='<details><summary>查看晚自习未配对明细（偶数节计划优先）</summary><p>单节可能受奇数课时、锁定或禁排等限制，不计作硬性冲突。</p><pre>'+esc(list.join('\n'))+'</pre></details>';
   }
  }
- return lines.length?'<div class="card"><b>早读、正课与连排核对</b>'+lines.map(s=>'<div>'+esc(s)+'</div>').join('')+details+'</div>':'';
+ const rest=!scope||scope==='正课'?teacherRestSummary([t]):'';
+ return rest+(lines.length?'<div class="card"><b>早读、正课与连排核对</b>'+lines.map(s=>'<div>'+esc(s)+'</div>').join('')+details+'</div>':'');
 }
 function statsView(){
  const {stats,axis}=Books.index(p);
@@ -372,10 +387,12 @@ function rulesView(){
   if(!x)return '<td>—</td>';
   const hit=task&&fixedState.items.find(y=>y.id===item&&y.d===d&&y.k===x.k);
   const set=fixed?hit?.lock:draft.has(d+'@'+x.time);
-  const why=task?fixedState.check({q:task,d,k:x.k},hit?new Set([hit]):undefined):'';
+  const candidate=task&&{q:task,d,k:x.k};
+  const why=task&&(fixedState.check(candidate,hit?new Set([hit]):undefined)||!hit&&fixedState.rest?.conflict([],[candidate]));
   return `<td><button class="mark ${why?'gray':set?'marked':''}" title="${esc(why||x.time)}" data-slot="${d},${x.k}">${set?fixed?'固定':'禁排':hit?'已排':why?'不可排':'＋'}</button></td>`;
  }).join('')+'</tr>').join('');
  const summary=(p.rules||[]).map((r,i)=>row(titles[r.by],esc(r.by==='id'?labelFor(r.target):r.by==='c'?classLabel(r.target):r.target),r.slots.length+' 个时段',btn('查看',`inspectRule(${i})`,'link')));
+ if(p.days.length===12)summary.push(row('正课调休','全体正课教师','每 12 天至少空出一个教学日上午或下午',btn('查看统计','go(5)','link')));
  if(p.readingDays?.length)summary.push(row('早读日期','全部班级','第 '+p.readingDays.map(d=>d+1).join('、')+' 天',btn('查看','readingPanel()','link')));
  for(const pair of p.mutex)summary.push(row('教师互斥',esc(pair.join(' / ')),'整个循环',btn('查看','mutex()','link')));
  for(const [i,v] of (p.autoRules?.doubles||[]).entries())summary.push(row('双连排',esc(v.s),'自动排课 · 每班至少 '+v.n+' 次',btn('移除',`removeAutoRule("doubles",${i})`,'link')));

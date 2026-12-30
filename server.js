@@ -4,6 +4,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {randomBytes,createHash}=require('node:crypto');
 const {Worker}=require('node:worker_threads');
+const {isDeepStrictEqual}=require('node:util');
 const {storage,wrap,viewerKey}=require('./storage');
 const validate=require('./validation');
 const E=require('./engine');
@@ -217,6 +218,16 @@ function createService({file,idleMs=30*60*1000,now=Date.now,readImport}){
       const next=restoring?store.read(s.key,target):state;
       requireThat(next,400,'该版本不存在');
       try{validate(next,E)}catch{requireThat(false,422,'数据格式不正确，或启用课表存在冲突、缺排')}
+      if(saving){
+        const live=next.tables.filter(p=>p.enabled);
+        const missing=E.teacherRest(live).filter(r=>!r.free.length);
+        if(missing.length){
+          // An unchanged legacy schedule must not prevent unrelated draft edits.
+          const old=store.read(s.key,version).tables.filter(p=>p.enabled);
+          requireThat(live.every(p=>old.some(t=>p.id===t.id&&isDeepStrictEqual(p,t))),422,
+            '启用课表未留出半天正课调休，请先调整这些教师的课表：'+missing.map(r=>r.teacher).join('、'));
+        }
+      }
       requireThat(store.save(s.name,s.key,version,next,restoring?'恢复版本 '+target:'保存课表'),409,'数据已更新，请刷新');
       cancelJob();
       return send({version:version+1});

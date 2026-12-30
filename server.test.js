@@ -21,6 +21,27 @@ async function launch(file,now=Date.now){
   };
   return {api,ticket:setupTicket(),close:()=>new Promise(resolve=>server.close(resolve))};
 }
+test('服务端允许保存 12 天调休不足的草稿，启用时按教师跨表校验',async t=>{
+ const srv=await launch(':memory:');t.after(srv.close);
+ const user={name:'test',password:secret()};
+ const auth=(await srv.api('/api/setup','POST',{...user,ticket:srv.ticket})).session;
+ const tables=['a','b'].map((id,k)=>({
+  id,name:id,grade:'高二',type:'行政班',use:false,enabled:false,mutex:[],
+  days:Array.from({length:12},()=>['08:00-08:45','09:00-09:45','14:00-14:45']),
+  tasks:[{id,c:id,s:'数学',t:'甲',b:1,n:12}],
+  plan:Array.from({length:12},(_,d)=>({id,d,k:k*2,lock:false}))
+ }));
+ const state={current:'a',tables,rooms:[]};
+ const save=version=>srv.api('/api/state','PUT',{version,state},auth);
+ assert.equal((await save(1)).status,200);
+ tables[0].enabled=true;
+ assert.equal((await save(2)).status,200);
+ tables[1].enabled=true;
+ const denied=await save(3);
+ assert.equal(denied.status,422);assert.match(JSON.stringify(denied.value),/调休.*甲/);
+ tables[1].plan[0].k=1;
+ assert.equal((await save(3)).status,200);
+});
 test('独立排课可不限时，重登后读取结果、取消且不改动原表',async t=>{
  const srv=await launch(':memory:');t.after(srv.close);
  const user={name:'test',password:secret()};

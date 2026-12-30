@@ -2,7 +2,7 @@
 // Single timetable with one class per single-period lesson. Match a class's
 // occurrences to slots via augmenting paths, reserving cross-class constraints
 // first. More general resources are handled by the main solver.
-function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,nightOwner,nightNeighbors,nightOnly,nightRank,betterNight,deadline,optEnd,report,validate}){
+function matchClasses({table,use,tasks,jobs,constraints,restChoices,period,coreSubject,nightOwner,nightNeighbors,nightOnly,nightRank,betterNight,deadline,optEnd,report,validate}){
  if(tasks.some(q=>q.b!==1||q.groups.length!==1))return;
  const shared=table.mutex.length||tasks.some(q=>q.kids.length||use&&q.r);
  const mutex=new Map(tasks.map(q=>[q.t,table.mutex.filter(pair=>pair.includes(q.t)).flat().filter(t=>t!==q.t)]));
@@ -10,7 +10,9 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
  if(constraints.some(rule=>rule.groups.some(g=>g.length!==1)))return;
  const slots=[],index=table.days.map((day,d)=>day.map((_,k)=>{
   const id=slots.length;
-  slots.push({id,d,k,part:period(table,d,k)});
+  const part=period(table,d,k);
+  const half=restChoices.size&&(part==='上午'||part==='下午')?1<<(2*d+Number(part==='下午')):0;
+  slots.push({id,d,k,part,half});
   return id;
  }));
  if(slots.length>1500)return;
@@ -80,6 +82,13 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
  if(winner)return {...winner,alternatives:finalists.slice(1).map(x=>x.plan)};
  function build(attempt){
   const occupied=new Map(),daily=new Map(),entries=[],movable=new Map();
+  // Reserve before matching so that augmenting paths, synchronized blocks
+  // and later swaps all respect the same day off. Vary it across retries.
+  const reserved=new Map();
+  for(const [teacher,options] of restChoices){
+   const pool=attempt===1?options.filter(v=>v.loss===options[0].loss):options;
+   reserved.set(teacher,choose(pool).bit);
+  }
   function resource(key){
    if(!occupied.has(key))occupied.set(key,new Set());
    return occupied.get(key);
@@ -125,6 +134,7 @@ function matchClasses({table,use,tasks,jobs,constraints,period,coreSubject,night
   }));
   const roomFor=(q,d,n)=>limits.get(q).every(v=>v[d]+n<=2);
   function available(q,i){
+   if(slots[i].half&&reserved.get(q.t)===slots[i].half)return false;
    if(slots[i].part==='晚上'&&!roomFor(q,slots[i].d,1))return false;
    if(q.t&&staffSet(q).has(i))return false;
    if(!shared)return true;

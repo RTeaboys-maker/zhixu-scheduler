@@ -67,6 +67,84 @@ function engine(){
   const part=period(p,d,k);
   return part==='早读'?periods[0]:part==='晚上'?periods[2]:periods[1];
  }
+ // Each bit represents a teaching half-day, shared by date and part across
+ // timetables even when their bell times differ. Keep counts for undo/swap.
+ function restTracker(tables){
+  if(!tables.length||tables.some(p=>p.days.length!==12))return null;
+  const staff=new Map();
+  const bits=tables.map(p=>{
+   const common=new Set(),classes=classNames(p),bans=new Map();
+   for(const r of p.rules||[]){
+    if(r.by==='school'||r.by==='grade')for(const key of r.slots)common.add(key);
+    if(r.by==='c')bans.set(r.target,new Set(r.slots));
+   }
+   let calendar=0;
+   const grid=p.days.map((day,d)=>day.map((time,k)=>{
+    const part=period(p,d,k),key=d+'@'+time;
+    if(part!=='上午'&&part!=='下午')return 0;
+    const bit=1<<(2*d+Number(part==='下午'));
+    if(!common.has(key)&&(!bans.size||classes.some(c=>!bans.get(c)?.has(key))))calendar|=bit;
+    return bit;
+   }));
+   for(const q of p.tasks)if(q.t){
+    if(!staff.has(q.t))staff.set(q.t,{teacher:q.t,calendar:0,busy:0,counts:new Int32Array(24)});
+    if((!q.period||q.period==='正课')&&(!q.hours||q.hours[1]))staff.get(q.t).calendar|=calendar;
+   }
+   return grid;
+  });
+  function mask({q,d,k}){
+   const day=bits[q.i]?.[d];
+   let result=0;
+   if(day)for(let h=0;h<q.b;h++)result|=day[k+h];
+   return result;
+  }
+  function count(x,step){
+   if(!x?.q.t)return;
+   const row=staff.get(x.q.t);
+   for(let m=mask(x);m;m&=m-1){
+    const bit=m&-m,index=31-Math.clz32(bit);
+    row.counts[index]+=step;
+    if(row.counts[index])row.busy|=bit;
+    else row.busy&=~bit;
+   }
+  }
+  const fails=row=>!!row.busy&&!(row.calendar&~row.busy);
+  const message=t=>'教师 '+t+' 在 12 天内没有可调休的半天，请至少留出一个上午或下午不排正课';
+  function errors(){
+   return [...staff.values()].filter(fails).map(row=>message(row.teacher));
+  }
+  // Evaluate the whole exchange, including multiple moves by one teacher.
+  // Existing problems in a legacy draft may be corrected incrementally.
+  function conflict(out,incoming){
+   const affected=new Set();
+   for(const x of incoming)if(x?.q.t&&!fails(staff.get(x.q.t)))affected.add(staff.get(x.q.t));
+   for(const x of out)count(x,-1);
+   for(const x of incoming)count(x,1);
+   const bad=[...affected].find(fails);
+   for(const x of incoming)count(x,-1);
+   for(const x of out)count(x,1);
+   return bad?message(bad.teacher):'';
+  }
+  return {staff,mask,count,conflict,errors};
+ }
+ function teacherRest(tables){
+  const rest=restTracker(tables);
+  if(!rest)return [];
+  tables.forEach((p,i)=>{
+   const dict=new Map(p.tasks.map(q=>[q.id,{i,t:q.t,b:q.b}]));
+   for(const x of p.plan){
+    const q=dict.get(x.id);
+    if(q)rest.count({q,d:x.d,k:x.k},1);
+   }
+  });
+  const rows=[];
+  for(const {teacher,calendar,busy} of rest.staff.values())if(busy){
+   const free=[];
+   for(let i=0;i<24;i++)if(calendar&~busy&(1<<i))free.push('第 '+(1+(i>>1))+' 天'+(i%2?'下午':'上午'));
+   rows.push({teacher,free});
+  }
+  return rows;
+ }
  function allocation(p){
   const result=new Map(p.tasks.map(q=>[q.id,[0,0,0]]));
   const tasks=new Map(p.tasks.map(q=>[q.id,q]));
@@ -426,8 +504,9 @@ function engine(){
  }
  const overlap=(a,b)=>a.slice(0,5)<b.slice(6)&&b.slice(0,5)<a.slice(6);
  const valid=s=>/^(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d$/.test(s)&&s.slice(0,5)<s.slice(6);
- function prepare(tables,rooms,use,limitNights=false){
+ function prepare(tables,rooms,use,limitNights=false,requireRest=limitNights){
   const groups=tables.map(chiefs),roomErrors=new Map();
+  const rest=restTracker(tables);
   const errors=[], tasks=[], days=[], items=[], pairs=[], counts=new Map();
   const err=x=>errors.push(x);
   for(const [i,p] of tables.entries()){
@@ -530,7 +609,12 @@ function engine(){
    }
    return '';
   }
-  function put(x){x.list=times(x.q,x.d,x.k);used[x.d].push(x)}
+  function put(x){x.list=times(x.q,x.d,x.k);used[x.d].push(x);rest?.count(x,1)}
+  function remove(x){
+   const day=used[x.d];
+   if(day.at(-1)===x)day.pop();else day.splice(day.indexOf(x),1);
+   rest?.count(x,-1);
+  }
   for(const x of items){
    const why=check(x);
    if(why)err(x.q.name+'：'+why);
@@ -558,14 +642,15 @@ function engine(){
    }
   }
   if(!tasks.length)missing.push('请添加任教计划');
-  return {tasks,counts,errors,missing,items,choices,check,put,used,days,banned,actual,roomErrors};
+  if(requireRest&&rest)errors.push(...rest.errors());
+  return {tasks,counts,errors,missing,items,choices,check,put,remove,used,days,banned,actual,roomErrors,rest};
  }
- function audit(tables,rooms,use){
-  const {errors,missing}=prepare(tables,rooms,use);
+ function audit(tables,rooms,use,requireRest=false){
+  const {errors,missing}=prepare(tables,rooms,use,false,requireRest);
   return {errors,missing,ok:!errors.length&&!missing.length};
  }
  function merge(ps,rooms,use,name,id){
-  const re=audit(ps,rooms,use);
+  const re=audit(ps,rooms,use,true);
   if(!re.ok)throw Error([...re.errors,...re.missing].join('\n'));
   const {days}=prepare(ps,rooms,use);
   if(days.some(row=>row.some((s,i)=>i&&overlap(s,row[i-1]))))throw Error('作息时段交叠，请先统一各表的节次起止时间');
@@ -604,7 +689,7 @@ function engine(){
    m.set(key,prev?{...r,slots:[...new Set([...prev.slots,...r.slots])]}:r);return m;
   },new Map()).values());
   slotInfo(out);
-  const after=audit([out],rooms,use);
+  const after=audit([out],rooms,use,true);
   if(!after.ok)throw Error('合并后连排或时段不兼容，请对齐作息');
   return out;
  }
@@ -668,6 +753,11 @@ function engine(){
    if(why)throw Error(entry.q.c+' · '+subject+' '+why);
    state.put(entry);next.plan.push(x);
   }
+  if(state.rest){
+   const old=new Set(teacherRest([p]).filter(r=>!r.free.length).map(r=>r.teacher));
+   const conflict=teacherRest([next]).find(r=>!r.free.length&&!old.has(r.teacher));
+   if(conflict)throw Error('教师 '+conflict.teacher+' 固定课程后没有可调休的半天，请改选时段');
+  }
   return {next,added,removed:removed.size,moved:[...moves].filter(x=>!selected(x)).length};
  }
  function boardStatus(p,rooms){
@@ -688,7 +778,7 @@ function engine(){
   return {issues,empty,preview:index=>swapper(p,rooms,index,state,true)};
  }
  function swapper(p,rooms,index,state=prepare([p],rooms,p.use),ignoreLock=false){
-  const {items,check,put,used}=state;
+  const {items,check,put,remove,rest}=state;
   const a=items[index];
   return (i,d,k)=>{
    const b=items[i];
@@ -696,13 +786,16 @@ function engine(){
    const skip=new Set([a,b]);
    const x={q:a.q,d:b?b.d:d,k:b?b.k:k};
    const reason=state.roomErrors.get(x.q)||check(x,skip);
-   if(reason||!b)return reason;
+   if(reason)return reason;
+   const y=b&&{q:b.q,d:a.d,k:a.k};
+   const conflict=rest?.conflict(skip,[x,y]);
+   if(conflict||!b)return conflict||'';
    put(x);
-   const other=state.roomErrors.get(b.q)||check({q:b.q,d:a.d,k:a.k},skip);
-   used[x.d].pop();
+   const other=state.roomErrors.get(b.q)||check(y,skip);
+   remove(x);
    return other;
   };
  }
- return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,classBanIssues,matches,restricted,swapper,boardStatus,fixActivities,coreSubject,dailyCoverage,nightOwner,nightRuns,eveningReport,eveningIssues,nightNeighbors,eveningRepeats,teacherEvenings};
+ return {split,valid,overlap,audit,prepare,merge,period,slotInfo,periods,category,allocation,scoped,chiefs,chiefSource,upgradeChiefs,upgradeReading,readingReport,classBanIssues,matches,restricted,swapper,boardStatus,fixActivities,coreSubject,dailyCoverage,nightOwner,nightRuns,eveningReport,eveningIssues,nightNeighbors,eveningRepeats,teacherEvenings,teacherRest};
 }
 if(typeof module!=='undefined'){const core=engine();module.exports={...core,solve:require('./solver')(core)}}

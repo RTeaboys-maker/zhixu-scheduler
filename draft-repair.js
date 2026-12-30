@@ -12,7 +12,7 @@ function repairDraft(p,original,rooms=[]){
  const initial=new Set(original.plan.map(x=>key(source.get(x.id),x)));
  const state=E.prepare([{...p,plan:[]}],rooms,p.use);
  if(state.errors.length)fail('请核对任教任务及场地');
- const {check,put,used,choices}=state,byId=new Map(state.tasks.map(q=>[q.id,q]));
+ const {check,put,remove,used,choices}=state,byId=new Map(state.tasks.map(q=>[q.id,q]));
  const jobs=p.plan.map((x,i)=>{
   const q=byId.get(x.id);
   return {...x,q,i,pinned:!!x.lock&&!initial.has(key(q,x))};
@@ -35,7 +35,6 @@ function repairDraft(p,original,rooms=[]){
     +same.length*25-(double&&adjacent?50:0);
  }
  function place(x,pos){x.d=pos.d;x.k=pos.k;put(x)}
- function remove(x){const a=used[x.d];a.splice(a.indexOf(x),1)}
  for(const x of free){
   const options=cache.get(x.q).filter(pos=>!check(pos));
   // If the class has no free morning slot with this teacher, exchange

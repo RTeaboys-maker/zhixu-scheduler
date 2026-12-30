@@ -91,6 +91,131 @@ test('正课课时不足则覆盖尽量多的日期，早晚同科不抵扣，�
  assert.equal(E.dailyCoverage(r.best[0]).find(v=>v.s==='数学').covered,2);
  assert.ok(E.audit(r.best,[],false).ok);
 });
+function restCycle(){
+ const days=Array.from({length:12},()=>['07:00-07:40','08:00-08:45','09:00-09:45','14:00-14:45','15:00-15:45','19:00-19:45']);
+ const rules=[{by:'grade',target:'年级',slots:days[6].map(t=>'6@'+t)}];
+ const tasks=['1','2'].map(c=>({id:c,c,t:'甲',s:'数学',b:1,n:11,period:'正课'}));
+ const plan=[];
+ for(let d=0;d<12;d++)if(d!==6)plan.push({id:'1',d,k:1,lock:true},{id:'2',d,k:3,lock:true});
+ for(const [id,k] of [['早自习',0],['晚自习',5]]){
+  tasks.push({id,c:'1',t:'甲',s:'数学',b:1,n:1,period:id});
+  plan.push({id,d:11,k,lock:true});
+ }
+ return {name:'调休示例',days,rules,tasks,plan,mutex:[]};
+}
+function allowRest(p,id){
+ p.plan.find(x=>x.id===id&&x.d===11).lock=false;
+ // The only alternative repeats this subject on day 1, leaving day 12
+ // free for half a day despite locked early reading and evening study.
+ p.tasks.find(q=>q.id===id).windows=[
+  ...p.plan.filter(x=>x.id===id).map(x=>({d:x.d,times:[p.days[x.d][x.k]]})),
+  {d:0,times:[p.days[0][2]]}
+ ];
+}
+test('12 天调休优先于每日学科覆盖，单排正课和全排都能留出最后一个上午或下午',()=>{
+ for(const id of ['1','2']){
+  const p=restCycle();
+  allowRest(p,id);
+  const before=structuredClone(p);
+  for(const scope of ['正课','']){
+   const r=E.solve([p],[],false,1000,undefined,scope);
+   assert.ok(r.best,r.errors.join());assert.ok(E.audit(r.best,[],false).ok);
+   const [row]=E.teacherRest(r.best);
+   assert.equal(row.teacher,'甲');assert.equal(row.free.length,1);
+   assert.match(row.free[0],id==='1'?/上午/:/下午/);
+   const plan=r.best[0].plan;
+   assert.equal(plan.length,before.plan.length);
+   for(const x of before.plan.filter(x=>x.lock))assert.ok(plan.some(y=>y.lock&&y.id===x.id&&y.d===x.d&&y.k===x.k));
+   assert.ok(plan.some(x=>x.id===id&&x.d===0&&x.k===2));
+   assert.deepEqual(p,before);
+  }
+ }
+});
+test('大表有 110 节正课时，旧表重排与从锁定课开始排都给每名教师留出调休',()=>{
+ const p={...restCycle(),tasks:[],plan:[]};
+ for(let i=0;i<5;i++){
+  const part=restCycle();
+  allowRest(part,i%2?'1':'2');
+  for(const q of part.tasks)p.tasks.push({...q,id:i+'_'+q.id,c:i+'_'+q.c,t:'教师'+i});
+  for(const x of part.plan)p.plan.push({...x,id:i+'_'+x.id});
+ }
+ for(const plan of [p.plan,p.plan.filter(x=>x.lock)]){
+  const r=E.solve([{...p,plan}],[],false,2000,undefined,'正课');
+  assert.ok(r.best,r.errors.join());assert.ok(E.audit(r.best,[],false).ok);
+  const rows=E.teacherRest(r.best);
+  assert.equal(rows.length,5);
+  for(const row of rows){
+   assert.equal(row.free.length,1);
+   assert.match(row.free[0],/[13]$/.test(row.teacher)?/上午/:/下午/);
+  }
+ }
+});
+test('12 天调休不计年级休息日，所有教学半天均锁定有课时应提示教师，单排晚自习不受影响',()=>{
+ const p=restCycle(),before=structuredClone(p);
+ assert.ok(E.audit([p],[],false).ok);
+ assert.deepEqual(E.teacherRest([p]).map(v=>[v.teacher,v.free]),[['甲',[]]]);
+ for(const scope of ['正课','']){
+  const r=E.solve([p],[],false,1000,undefined,scope);
+  assert.ok(!r.best);assert.match(r.errors.join(),/甲/);assert.match(r.errors.join(),/调休|半天/);
+ }
+ const night=E.solve([p],[],false,1000,undefined,'晚自习');
+ assert.ok(night.best,night.errors.join());
+ assert.deepEqual(night.best[0].plan,p.plan);assert.deepEqual(p,before);
+});
+test('联合排课按同名教师跨表检查调休，只有早晚时段的日期不算教学半天',()=>{
+ const tables=['1','2'].map(id=>{
+  const p=restCycle();
+  p.rules=[];p.days[6]=[p.days[6][0],p.days[6][5]];
+  return {...p,name:id,tasks:p.tasks.filter(q=>q.id===id),plan:p.plan.filter(x=>x.id===id)};
+ });
+ for(const p of tables){
+  assert.ok(E.solve([p],[],false,1000).best);
+  assert.equal(E.teacherRest([p])[0].free.length,11);
+ }
+ assert.deepEqual(E.teacherRest(tables).map(v=>[v.teacher,v.free]),[['甲',[]]]);
+ const r=E.solve(tables,[],false,1000);
+ assert.ok(!r.best);assert.match(r.errors.join(),/甲/);assert.match(r.errors.join(),/调休|半天/);
+});
+test('调休按完整教学半天计算，不能用所有班共同禁排或连排跨过的空档抵扣',()=>{
+ const p=restCycle();
+ p.rules=['1','2'].map(target=>({...p.rules[0],by:'c',target}));
+ p.tasks[0].n--;p.tasks[1].n--;
+ p.tasks.push({id:'block',s:'实验',t:'甲',c:'1+2',n:2,b:2,period:'正课'});
+ p.plan=p.plan.filter(x=>x.d!==0);
+ p.plan.push({id:'block',d:0,k:2,lock:true});
+ assert.equal(E.teacherRest([p])[0].free.length,0);
+ assert.match(E.audit([p],[],false,true).errors.join(),/甲.*调休/);
+ p.segments={'14:00-14:45':'上午'};
+ assert.deepEqual(E.teacherRest([p])[0].free,Array.from({length:12},(_,i)=>i+1).filter(d=>d!==7).map(d=>'第 '+d+' 天下午'));
+});
+test('调休不能被固定课、跨表固定规则或手动调课占满，允许把调休换到另一半天',()=>{
+ const p=restCycle(),source={...structuredClone(p),id:'from'};
+ p.id='to';
+ p.plan=p.plan.filter(x=>x.id!=='1'||x.d!==11);
+ p.teachers={'1':'甲'};
+ const imported=require('./rule-import')(E,source,p,[],['fixed']);
+ assert.match(imported.skipped.join(),/调休/);
+ assert.deepEqual(imported.next.plan,p.plan);
+ assert.throws(()=>E.fixActivities(p,[],['1'],[[11,1]],'班会',true,false,()=>'fixed'),/调休/);
+ p.plan.push({id:'1',d:0,k:2,lock:false});
+ assert.ok(E.audit([p],[],false,true).ok);
+ const board=E.boardStatus(p,[]),blocked=board.preview(p.plan.length-1);
+ for(let i=0;i<3;i++){
+  assert.match(blocked(-1,11,1),/调休/);
+  assert.equal(board.preview(p.plan.findIndex(x=>x.id==='1'&&x.d===1))(-1,11,1),'');
+ }
+});
+test('正课调休容量不足提前告知，个人禁排完整半天可以作为调休',()=>{
+ const days=Array.from({length:12},()=>['08:00-08:45','09:00-09:45','14:00-14:45','15:00-15:45']);
+ const p={...one(),days,plan:[]};p.tasks[0].n=47;
+ const bad=E.solve([p],[],false,1000);
+ assert.ok(!bad.best);assert.match(bad.errors.join(),/张.*调休/);
+ p.tasks[0].n=46;
+ p.rules=[{by:'t',target:'张',slots:days[2].slice(2).map(t=>'2@'+t)}];
+ const good=E.solve([p],[],false,1000);
+ assert.ok(good.best,good.errors.join());
+ assert.deepEqual(E.teacherRest(good.best),[{teacher:'张',free:['第 3 天下午']}]);
+});
 test('9天循环，每日节次可不同，锁定保留',()=>{
  const a=one();a.days=Array.from({length:9},(_,d)=>d<8?['08:00-08:45','09:00-09:45']:['08:00-08:45']);a.tasks[0].n=17;
  const r=E.solve([a],[],false,1000);

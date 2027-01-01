@@ -291,6 +291,14 @@ test('服务版页面仅加载授权资源，管理员和只读菜单能正常�
    assert.equal(ui.topbar.innerHTML.includes('版本与账号管理'),!readonly);
    assert.equal(ui.main.innerHTML.includes('独立排课'),!readonly);
    assert.equal(ui.main.innerHTML.includes('学生'),!readonly);
+   assert.match(ui.main.innerHTML,/data-action="toggleOverview\(\)"/);
+   run('actionFor("toggleOverview()")()');
+   assert.equal(ui.topbar.hidden,true);
+   assert.match(ui.main.innerHTML,/class="overview".*id="board"/s);
+   assert.equal(ui.main.innerHTML.includes('class="line-lock"'),!readonly);
+   if(readonly)assert.doesNotMatch(ui.main.innerHTML,/swapTo\(|toggleSwaps\(|undo\(|fixedPanel\(/);
+   run('actionFor("toggleOverview()")()');
+   assert.equal(ui.topbar.hidden,false);
    assert.throws(()=>run('actionFor("unknown()")'),/未知操作/);
    assert.throws(()=>run('actionFor("editTable(db.tables.indexOf(p))")'));
    for(let i=0;i<6;i++){

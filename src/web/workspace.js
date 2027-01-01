@@ -83,6 +83,116 @@ function fixedPanel(){
  },'检查并固定');
 }
 let gridData,paint,chosen,focusSide='right';
+let overview=null,boardZoom=100,swapsOpen=true;
+function boardOffset(){
+ const board=$('board');
+ return board?[board.scrollLeft,board.scrollTop]:[0,0];
+}
+function toggleOverview(){
+ if(overview){
+  const previous=overview;
+  overview=null;
+  view=previous.view;who=previous.who;
+  if(view!==4&&picked!==previous.picked)picked=-1;
+  render();
+  $('board')?.scrollTo(...previous.offset);
+  window.scrollTo?.(0,previous.top);
+  if(picked!==previous.picked)revealSelection();
+ }else{
+  overview={view,who,picked,offset:boardOffset(),top:window.scrollY};
+  view=4;
+  render();
+  const offset=overview.view===4?overview.offset.map(n=>n*boardZoom/100):[0,0];
+  $('board')?.scrollTo(...offset);
+  revealSelection();
+ }
+}
+function zoomBoard(step){
+ if(!overview)return;
+ const before=boardZoom,offset=boardOffset();
+ boardZoom=step?Math.min(160,Math.max(50,boardZoom+step)):100;
+ applyZoom();
+ $('board')?.scrollTo(...offset.map(n=>n*boardZoom/before));
+}
+function applyZoom(){
+ const table=$('board')?.querySelector?.('.board');
+ if(table)table.style.zoom=boardZoom+'%';
+ const value=$('zoomValue');
+ if(value){
+  value.textContent=boardZoom+'%';
+  $('zoomOut').disabled=boardZoom===50;
+  $('zoomIn').disabled=boardZoom===160;
+ }
+}
+function revealSelection(){
+ const board=$('board');
+ if(picked<0||!board)return;
+ board.querySelector?.('.period.red')?.scrollIntoView({block:'nearest',inline:'nearest'});
+ const panel=$('swapPanel');
+ if(!overview&&panel&&panel.getBoundingClientRect().top>window.innerHeight-240){
+  board.parentElement.scrollIntoView({block:'nearest'});
+ }
+}
+function toggleSwaps(){
+ if(readonly||!chosen)return;
+ swapsOpen=!swapsOpen;
+ render();
+ if(swapsOpen)revealSelection();
+}
+function swapTo(i,d,k){
+ if(readonly||!chosen||!swapsOpen||!gridData.swaps?.has(i+':'+d+':'+k))return;
+ cell(i,d,k);
+}
+function swapPanel(classes){
+ const {slots,cells}=gridData,source=p.plan[picked];
+ const swaps=gridData.swaps=new Set();
+ const period=(d,k)=>esc(slots[d][k].label+(chosen.b>1?' – '+slots[d][k+chosen.b-1].label:''));
+ const rows=[];
+ // Look up the selected classes even on the teacher, room and student tabs.
+ // An empty teacher slot may still contain a class that can swap with us.
+ if(!source.lock)slots.forEach((day,d)=>{
+  let items='';
+  day.forEach(({k,time})=>{
+   const matches=cells[d][k].filter(x=>x.cs.some(c=>classes.includes(c)));
+   for(const x of matches.length?matches:[null]){
+    if(x&&p.plan[x.i].k!==k)continue; // One entry per block, at its start.
+    if(paint(x,d,k)[0]!=='blue')continue;
+    const i=x?.i??-1,q=x?.q;
+    swaps.add(i+':'+d+':'+k);
+    const target=q?esc([q.s,q.t,q.c===chosen.c?'':q.c].filter(Boolean).join(' · ')):'移入空位';
+    const range=chosen.b>1?time.slice(0,5)+'-'+day[k+chosen.b-1].time.slice(-5):time;
+    items+=btn('<span><b>'+period(d,k)+'</b><small>'+esc(range)+'</small></span>'+
+     '<span>'+target+'</span>'+icon(q?'M3 7h17l-4-4M21 17H4l4 4':'M4 12h16m-6-6 6 6-6 6'),
+     'swapTo('+[i,d,k]+')','swap-option');
+   }
+  });
+  if(items)rows.push('<h3>'+esc(Books.dayName(p,d))+'</h3>'+items);
+ });
+ const info=esc([chosen.t,chosen.s,chosen.c].filter(Boolean).join(' · '));
+ const when=esc(Books.dayName(p,source.d))+' · '+period(source.d,source.k);
+ const empty=source.lock?'该课已锁定，解锁后可调课。':'暂无符合当前规则的可调课时。';
+ return '<aside id="swapPanel" aria-label="可调课时"><div class="swap-head">'+
+  '<div class="row"><h2 class="grow">可调课时 <span>'+swaps.size+'</span></h2>'+btn('隐藏','toggleSwaps()','link')+'</div>'+
+  '<strong>'+info+'</strong><small>'+when+'</small></div>'+
+  (rows.length?'<small>点击下方课时直接调换或移入空位</small><div class="swap-list">'+rows.join('')+'</div>':'<p>'+empty+'</p>')+'</aside>';
+}
+function boardTools(tabs,list){
+ const selection=chosen?(!swapsOpen?btn('显示可调课时','toggleSwaps()'):'')+
+  btn('取消选中','go(1)')+btn(p.plan[picked].lock?'解锁':'锁定','toggle()')+btn('撤回','withdraw()'):'';
+ const undoButton=btn('还原上一步','undo()');
+ if(overview)return '<div class="overview-tools row">'+
+  btn(icon('M10 5l-7 7 7 7M3 12h18')+' 返回工作台','toggleOverview()','back')+
+  '<h1 class="grow">总课表 · '+esc(p.name)+'</h1>'+
+  '<div class="zoom-controls" role="group" aria-label="课表显示比例">'+
+  '<button id="zoomOut" data-action="zoomBoard(-10)" aria-label="缩小">−</button>'+
+  '<button id="zoomValue" data-action="zoomBoard(0)" title="恢复 100%">'+boardZoom+'%</button>'+
+  '<button id="zoomIn" data-action="zoomBoard(10)" aria-label="放大">＋</button></div>'+
+  (readonly?'':'<div class="row">'+(selection||undoButton)+'</div>')+'</div>';
+ const selector=view===4?'':'<select data-change="who">'+options(list,who)+'</select>';
+ return '<div class="row"><div class="tabs">'+tabs+'</div>'+selector+
+  btn(icon('M9 3H3v6M15 3h6v6M3 15v6h6M21 15v6h-6')+' 全局视图','toggleOverview()','expand-board')+
+  '<span class="grow"></span>'+(readonly?'':selection||btn('添加固定课','fixedPanel()')+btn('手工预排','go(2)')+btn('清空未锁定','clearFree()')+undoButton)+'</div>';
+}
 function lockLine(axis,index,k){
  if(readonly)return;
  const a=gridData,row=axis==='row';
@@ -137,8 +247,8 @@ function grid(){
    locked?['','请先解锁']:['blue',x?'可以直接调换':'可移入空位'];
   cache.set(key,result);return result;
  };
- let html=`<div class="row"><div class="tabs">${tabs}</div>${view===4?'':`<select data-change="who">${options(list,who)}</select>`}<span class="grow"></span>${readonly?'':chosen?btn('取消选中','go(1)')+btn(p.plan[picked].lock?'解锁':'锁定','toggle()')+btn('撤回','withdraw()'):btn('添加固定课','fixedPanel()')+btn('手工预排','go(2)')+btn('清空未锁定','clearFree()')+btn('还原上一步','undo()')}</div>`;
- html+=`<div class="legend row"><span class="red">选中</span><span class="blue">可直接调换</span><span class="gray">禁排或冲突</span><span class="yellow">该教师其他课</span><span>未标记</span><small>点击行列标题批量锁定或解锁。教师浮窗用彩色标签区分班级，显示在鼠标另一侧，按 F 临时换边。点蓝格调课，按 Esc 取消。</small></div>`;
+ let html=boardTools(tabs,list);
+ if(!overview)html+=`<div class="legend row"><span class="red">选中</span><span class="blue">可直接调换</span><span class="gray">禁排或冲突</span><span class="yellow">该教师其他课</span><span>未标记</span><small>点击行列标题批量锁定或解锁。教师浮窗用彩色标签区分班级，显示在鼠标另一侧，按 F 临时换边。点蓝格调课，按 Esc 取消。</small></div>`;
  if(view!==4&&!who||!a.classes.length)return html+'<div class="card">暂无数据，请先在任教计划中设置。</div>';
  const button=(x,d,k,c='')=>{
   const [color,why]=paint(x,d,k,c),q=x?.q;
@@ -146,11 +256,11 @@ function grid(){
  };
  const heading=(label,axis,i,k=-1)=>readonly?esc(label):`<button class="line-lock" data-action="lockLine('${axis}',${i},${k})" title="整${axis==='row'?'行':'列'}锁定或解除锁定">${esc(label)} <span>⌄</span></button>`;
  const title=(space,i)=>`<th>${heading(space,'column',i)}</th>`;
- html+='<section id="board"><table class="board">';
+ html+='<div class="board-area"><section id="board" aria-label="课表" tabindex="0"><table class="board'+(view===4?' total':'')+'">';
  if(view===4){
   html+='<thead><tr><th>循环日</th><th>节次</th>'+a.classes.map(title).join('')+'</tr></thead><tbody>';
   a.slots.forEach((slots,d)=>slots.forEach(({k,label,time})=>{
-   html+=`<tr>${k?'':`<th rowspan="${slots.length}">${esc(Books.dayName(p,d))}</th>`}<th title="${time}">${heading(label,'row',d,k)}</th>`;
+   html+=`<tr>${k?'':`<th rowspan="${slots.length}"><span>${esc(Books.dayName(p,d))}</span></th>`}<th title="${time}">${heading(label,'row',d,k)}</th>`;
    for(const c of a.classes){
     const arr=a.cells[d][k].filter(x=>x.cs.includes(c));
     html+='<td>'+(arr.length?arr.map(x=>button(x,d,k,c)).join(''):button(null,d,k,c))+'</td>';
@@ -168,7 +278,8 @@ function grid(){
    html+='</tr>';
   }
  }
- return html+'</tbody></table></section><div id="floaters"></div>';
+ const panel=chosen&&!readonly&&swapsOpen?swapPanel(classes):'';
+ return html+'</tbody></table></section>'+panel+'<div id="floaters"></div></div>';
 }
 function mini(t,pin){
  if(!t)return '';
@@ -192,15 +303,29 @@ function mini(t,pin){
  }).join('')+'</tr>').join('');
  return `<div class="mini"><b>${esc(t)}　${pin?'已固定':'悬停预览'}</b><table><thead><tr><th>节次</th>${slots.map((_,d)=>`<th>${d+1}</th>`).join('')}</tr></thead><tbody>${content}</tbody></table></div>`;
 }
-function attachBoard(){
+function attachBoard(offset){
  const el=$('board');if(!el)return;
+ if(overview)applyZoom();
+ if(offset.some(Boolean))el.scrollTo(...offset);
+ el.onclick=e=>{
+  const node=e.target.closest('.period');if(!node||readonly)return;
+  const {i,d,k,color}=node.dataset;
+  if(!chosen&&i==='-1'&&color==='gray'){toast(node.title);return}
+  if(chosen&&color!=='blue'&&color!=='red'){toast(node.title||'该位置不可排课');return}
+  if(!overview&&!chosen&&i!=='-1'&&e.detail!==0)position(e);
+  cell(+i,+d,+k);
+ };
+ // Keep the full-page timetable clear of overlays, including on touch screens.
+ if(overview)return;
  const layer=$('floaters'),pin=mini(chosen?.t,true);
  let prev,autoSide;
  function position(e){
   if(!Number.isFinite(e.clientX))return;
   const width=document.documentElement?.clientWidth||window.innerWidth;
   if(!width)return;
-  const side=e.clientX<width/2?'right':'left';
+  const rect=el.getBoundingClientRect?.();
+  const middle=rect?rect.left+rect.width/2:width/2;
+  const side=e.clientX<middle?'right':'left';
   // Keep an F-key override until the pointer crosses the midpoint or changes teachers.
   if(side===autoSide)return;
   autoSide=side;
@@ -222,20 +347,13 @@ function attachBoard(){
  };
  el.onmousemove=e=>{if(pin||prev)position(e)};
  el.onmouseleave=()=>{autoSide=undefined;display('')};
- el.onclick=e=>{
-  const node=e.target.closest('.period');if(!node)return;
-  const {i,d,k,color}=node.dataset;
-  if(readonly)return;
-  if(!chosen&&i==='-1'&&color==='gray'){toast(node.title);return}
-  if(chosen&&color!=='blue'&&color!=='red'){toast(node.title||'该位置不可排课');return}
-  if(!chosen&&i!=='-1'&&e.detail!==0)position(e);
-  cell(+i,+d,+k);
- };
 }
 document.addEventListener('keydown',e=>{
- if(page!==1||modal.open||!$('board')||e.ctrlKey||e.altKey||e.metaKey)return;
+ if(page!==1||modal.open||e.ctrlKey||e.altKey||e.metaKey)return;
+ if(e.key==='Escape'&&overview&&picked<0)return toggleOverview();
+ if(!$('board'))return;
  if(e.key==='Escape'&&picked>=0)go(1);
- if(e.key.toLowerCase()==='f')$('floaters').className=focusSide=focusSide==='right'?'left':'right';
+ if(!overview&&e.key.toLowerCase()==='f')$('floaters').className=focusSide=focusSide==='right'?'left':'right';
 });
 function readingPanel(){
  const selected=new Set(p.readingDays||[]);

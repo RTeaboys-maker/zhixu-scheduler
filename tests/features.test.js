@@ -326,14 +326,82 @@ test('离线包只含演示课表，实际打包的工作线程执行节次上�
  assert.equal(result.best[0].plan[0].k,2);
  assert.ok(E.audit(result.best,[],false,true).ok);
 });
-test('离线包初始化、双浮窗及页面切换',()=>{
+function offlinePage(table){
 const fs=require('node:fs'),vm=require('node:vm');
 const ui={main:{},topbar:{},modal:{showModal(){},querySelector(){return {}}},board:{scrollTo(){}},floaters:{},notice:{}};
 const keydown=[];
-const context=vm.createContext({setImmediate,clearImmediate,document:{createElement(){return {}},getElementById:id=>ui[id],addEventListener(type,fn){if(type==='keydown')keydown.push(fn)}},localStorage:{getItem(){},setItem(){}},console,structuredClone,TextDecoder,TextEncoder,Blob,URL,setTimeout,clearTimeout,setInterval,clearInterval,queueMicrotask,crypto,atob,btoa});
+let stored=table&&JSON.stringify({tables:[table],current:table.id,rooms:[]});
+const localStorage={getItem(){return stored},setItem(key,value){stored=value}};
+const context=vm.createContext({setImmediate,clearImmediate,document:{createElement(){return {}},getElementById:id=>ui[id],addEventListener(type,fn){if(type==='keydown')keydown.push(fn)}},localStorage,console,structuredClone,TextDecoder,TextEncoder,Blob,URL,setTimeout,clearTimeout,setInterval,clearInterval,queueMicrotask,crypto,atob,btoa});
 context.self=context;context.window=context;
 const run=code=>vm.runInContext(code,context,{displayErrors:false});
 for(const [,code] of fs.readFileSync('排课工作台.html','utf8').matchAll(/<script>([\s\S]*?)<\/script>/g))run(code);
+const targets=()=>[...ui.main.innerHTML.matchAll(/data-action="(swapTo\([^)]+\))"/g)].map(m=>m[1]).sort();
+return {ui,context,keydown,run,targets};
+}
+test('教师视图的调课侧栏排除反向禁排、锁定和教师冲突，隐藏后重新选课自动展开',t=>{
+ const p=importSample('swap');
+ p.days=[B.preset.slice(1,7)];
+ p.tasks[0].s='<语文>';
+ p.rules=[{by:'t',target:'丙',slots:['0@'+p.days[0][1]]}];
+ p.plan[3].lock=true;
+ p.tasks.push({...p.tasks[1],id:'q4',c:'02'});
+ p.plan.push({id:'q4',d:0,k:5,lock:false});
+ const {ui,run,targets}=offlinePage(p);
+ t.after(()=>run('clearTimeout(timer)'));
+ run("actions.switchView(1);who='乙';go(1);cell(1,0,1)");
+ assert.match(ui.main.innerHTML,/id="swapPanel"/);
+ assert.match(ui.main.innerHTML,/&lt;语文&gt;/);
+ assert.doesNotMatch(ui.main.innerHTML,/<语文>/);
+ assert.deepEqual(targets(),['swapTo(-1,0,4)','swapTo(0,0,0)']);
+ run('actions.swapTo(2,0,2)');
+ assert.ok(run('picked===1&&p.plan[1].k===1&&!p.backup'));
+ run('actions.toggleSwaps()');
+ assert.equal(run('picked'),1);
+ assert.doesNotMatch(ui.main.innerHTML,/id="swapPanel"/);
+ run('actions.toggleSwaps()');
+ assert.match(ui.main.innerHTML,/id="swapPanel"/);
+ run('actions.toggleSwaps();cell(1,0,1);cell(1,0,1)');
+ assert.match(ui.main.innerHTML,/id="swapPanel"/);
+ run('actionFor("swapTo(-1,0,4)")()');
+ assert.ok(run('picked===-1&&p.plan[1].k===4&&p.backup.plan[1].k===1&&audit().ok'));
+ assert.doesNotMatch(ui.main.innerHTML,/id="swapPanel"/);
+});
+test('全局视图中合班连排目标只列一次，缩放和换课保留全局视图，退出恢复教师视图',t=>{
+ const p=importSample('overview');
+ p.days=[B.preset.slice(1,5)];
+ p.tasks=p.tasks.slice(0,2).map(q=>({...q,c:'01+02',b:2,n:2}));
+ p.plan=p.plan.slice(0,2).map((x,i)=>({...x,k:i*2}));
+ const {ui,run,targets}=offlinePage(p);
+ t.after(()=>run('clearTimeout(timer)'));
+ run("actions.switchView(1);who='乙';go(1);actions.toggleOverview()");
+ assert.equal(run('view'),4);
+ assert.match(ui.main.innerHTML,/class="overview"/);
+ assert.doesNotMatch(ui.main.innerHTML,/class="(metrics|tabs)"/);
+ run('cell(1,0,3);actions.zoomBoard(10)');
+ assert.equal(run('boardZoom'),110);
+ assert.deepEqual(targets(),['swapTo(0,0,0)']);
+ run('actionFor("swapTo(0,0,0)")()');
+ assert.ok(run('picked===-1&&p.plan[0].k===2&&p.plan[1].k===0&&audit().ok'));
+ assert.match(ui.main.innerHTML,/class="overview"/);
+ assert.equal(run('boardZoom'),110);
+ run('for(let i=0;i<10;i++)actions.zoomBoard(10)');
+ assert.equal(run('boardZoom'),160);
+ run('for(let i=0;i<15;i++)actions.zoomBoard(-10)');
+ assert.equal(run('boardZoom'),50);
+ run('actions.zoomBoard(0);actions.toggleOverview()');
+ assert.equal(run('boardZoom'),100);
+ assert.ok(run("view===1&&who==='乙'"));
+ assert.match(ui.main.innerHTML,/class="metrics"/);
+ run('p.plan[1].lock=true;go(1);cell(1,0,0)');
+ assert.deepEqual(targets(),[]);
+ assert.match(ui.main.innerHTML,/该课已锁定/);
+ run('cell(1,0,0);actions.switchView(4);cell(0,0,2)');
+ assert.deepEqual(targets(),[]);
+ assert.match(ui.main.innerHTML,/暂无符合当前规则的可调课时/);
+});
+test('离线包初始化、双浮窗及页面切换',()=>{
+const fs=require('node:fs'),{ui,context,keydown,run}=offlinePage();
 assert.match(ui.topbar.innerHTML,/致知排课.*主要功能.*离线数据/);
 assert.match(fs.readFileSync('排课工作台.html','utf8'),/rel="icon" href="data:image\/svg\+xml;base64,/);
 

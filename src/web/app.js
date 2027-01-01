@@ -56,8 +56,14 @@ const names=['课表管理','课表工作台','任教计划','作息与规则','
 const paths=['M3 5h18v15H3z M3 10h18 M8 5v15','M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','M5 4h14v17H5z M9 3h6v4H9z M9 12h6 M9 16h5','M3 6h7m4 0h7M3 17h11m4 0h3M10 3h4v6h-4zM14 14h4v6h-4z','M4 21V4h11v17M15 10h5v11H2M8 8h3M8 12h3','M4 20V10h4v10z M10 20V4h4v16z M16 20v-7h4v7z'];
 function render(){
  if(readonly&&page!==1&&page!==5)page=1;
- const previous=$('board'),offset=previous?[previous.scrollTop,previous.scrollLeft]:null;
+ const offset=boardOffset();
  p=db.tables.find(a=>a.id===db.current)||db.tables[0];
+ $('topbar').hidden=!!overview;
+ if(overview){
+  $('main').innerHTML='<div class="overview">'+grid()+'</div>';
+  attachBoard(offset);
+  return;
+ }
  const links=names.map((n,i)=>readonly&&i!==1&&i!==5?'':`<button type="button" data-action="go(${i})" ${page===i?'aria-current="page"':''}>${icon(paths[i])}${n}</button>`).join('');
  const menu=online?accountMenu():'<b>离线数据</b>'+btn('导出全部备份','backup()')+btn('恢复本地备份','restore()')+'<small>数据仅保存在当前浏览器，未加密。请定期备份。</small>';
  $('topbar').innerHTML='<strong class="brand">致知排课</strong><nav aria-label="主要功能">'+links+'</nav>'+
@@ -83,7 +89,7 @@ function render(){
  html=header('统计与校验',p.name+' · 仅本表校验 · '+(p.use?'已考虑场地':'场地未校验'),btn('导出统计','excelOut("stats")','primary')+btn('导出课表','exportPanel()'))+metrics()+arrangementSummary(p)+`<div class="card"><h2>${a.ok?'已通过本表硬性规则校验':'待处理问题'}</h2><pre>${esc([...a.errors,...a.missing].join('\n'))}</pre></div>`+statsView();
  }
  $('main').innerHTML=top+html;
- attachBoard();if(offset&&$('board'))$('board').scrollTo(offset[1],offset[0]);
+ attachBoard(offset);
 }
 function done(q,d){return p.plan.filter(x=>x.id===q.id&&(d==null||d===x.d)).length*q.b}
 function metrics(){
@@ -241,7 +247,7 @@ function manual(i,d=0,k=0){
  });
 }
 function cell(i,d,k){
- if(picked<0){if(i<0)return manual(-1,d,k);picked=i;render();return}
+ if(picked<0){if(i<0)return manual(-1,d,k);picked=i;swapsOpen=true;render();revealSelection();return}
  if(i===picked)return go(1);
  const plan=structuredClone(p.plan),a=plan[picked],b=plan[i];
  if(a.lock||b?.lock)return toast('请先解锁');

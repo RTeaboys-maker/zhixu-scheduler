@@ -6,6 +6,7 @@ const actions={
   undo,inspectRule,unlockAt,saveRules,csv,slotNames,planCell,chief,
   markRuleLine,clearRuleSlots,importRules,removeAutoRule,
   lockLine,fixedPanel,readingPanel,periodLimitPanel,editPeriodLimits,
+  toggleOverview,zoomBoard,toggleSwaps,swapTo,
   fixedClasses(select){modal.querySelectorAll('[name="fixedClass"]').forEach(el=>el.checked=select)},
   editChiefs(){byClassPlan=true;go(2)},
   planMode(mode){byClassPlan=mode;render()},
